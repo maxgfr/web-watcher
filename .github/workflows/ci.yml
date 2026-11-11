@@ -33,8 +33,6 @@ jobs:
   test:
     name: Functional Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    env:
-      WEBINDEX_VERSION: "1.20.0"
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -52,14 +50,16 @@ jobs:
             brew install jq
           fi
 
-      - name: Install webindex
+      # The webindex CLI of the latest release, as `brew install maxgfr/tap/webindex`
+      # gives a user: the suite tests what script.sh will actually meet, not a
+      # version pinned once and left behind. The CLI is one standalone file.
+      - name: Install the webindex CLI (latest release)
         run: |
-          curl -fsSL "https://github.com/maxgfr/webindex/archive/refs/tags/v${WEBINDEX_VERSION}.tar.gz" | tar -xz -C "$RUNNER_TEMP"
           mkdir -p "$HOME/bin"
-          printf '#!/bin/sh\nexec node "%s/webindex-%s/scripts/webindex.mjs" "$@"\n' \
-            "$RUNNER_TEMP" "$WEBINDEX_VERSION" > "$HOME/bin/webindex"
+          curl -fsSL https://github.com/maxgfr/webindex/releases/latest/download/webindex.mjs -o "$HOME/bin/webindex"
           chmod +x "$HOME/bin/webindex"
           echo "$HOME/bin" >> "$GITHUB_PATH"
+          "$HOME/bin/webindex" version
 
       - name: Run test suite
         run: bash tests/run.sh
