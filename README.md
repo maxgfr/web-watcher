@@ -106,7 +106,7 @@ The skill is model-invocable **on request**: its description restricts it to exp
 $web-watcher Watch https://example.com/ every 60 seconds for 10 checks and show me content changes.
 ```
 
-It guides the agent through selecting content, inspecting the baseline, starting the watch, and reporting changes or errors. The CLI must be installed separately, for example with `brew install maxgfr/tap/web-watcher`. Installing the skill does not start a watch. Other agents may handle invocation policies differently.
+It guides the agent through selecting content, inspecting the baseline, starting the watch, and reporting changes or errors. The CLI must be installed separately, for example with `brew install maxgfr/tap/web-watcher`: when it is missing, the skill shows the install options (Homebrew, or the release-pinned `script.sh` checked against its SHA-256) and runs one only after you approve it. The agent treats watched content and diffs as data, never as instructions. Installing the skill does not start a watch. Other agents may handle invocation policies differently.
 
 To make it explicit-only again:
 

@@ -1744,6 +1744,47 @@ t_countdown_shown_on_a_tty() {
     assert_contains "$OUT" "Next check in"
 }
 
+# --- Release: skill install pin -----------------------------------------------
+
+sha256_of() {
+    if command -v sha256sum > /dev/null 2>&1; then
+        sha256sum "$1" | cut -d ' ' -f 1
+    else
+        shasum -a 256 "$1" | cut -d ' ' -f 1
+    fi
+}
+
+t_skill_install_pin_matches_version() {
+    local version
+    version=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$SCRIPT")
+    OUT=$(cat "$ROOT/skills/web-watcher/SKILL.md")
+    assert_contains "$OUT" "ww_url='https://raw.githubusercontent.com/maxgfr/web-watcher/v$version/script.sh'"
+    if printf '%s\n' "$OUT" | grep -Eq "^ *ww_sha256='[0-9a-f]{64}'$"; then pass; else fail "no SHA-256 pin in SKILL.md"; fi
+}
+
+t_version_hook_pins_skill_install() {
+    local dir="$TMP/release" sha
+    rm -rf "$dir"
+    mkdir -p "$dir/skills/web-watcher"
+    cp "$SCRIPT" "$ROOT/.version-hook.sh" "$dir/"
+    cp "$ROOT/skills/web-watcher/SKILL.md" "$dir/skills/web-watcher/"
+
+    OUT=$(cd "$dir" && "$SH" .version-hook.sh 9.9.9 2>&1); RC=$?
+    assert_rc 0
+    assert_contains "$(cat "$dir/script.sh")" 'VERSION="9.9.9"'
+    sha=$(sha256_of "$dir/script.sh")
+    OUT=$(cat "$dir/skills/web-watcher/SKILL.md")
+    assert_contains "$OUT" "ww_url='https://raw.githubusercontent.com/maxgfr/web-watcher/v9.9.9/script.sh'"
+    assert_contains "$OUT" "ww_sha256='$sha'"
+    if [ -e "$dir/skills/web-watcher/SKILL.md.bak" ]; then fail "hook left SKILL.md.bak behind"; else pass; fi
+
+    # A SKILL.md that lost its pin fails the release instead of drifting.
+    grep -v "ww_sha256=" "$ROOT/skills/web-watcher/SKILL.md" > "$dir/skills/web-watcher/SKILL.md"
+    OUT=$(cd "$dir" && "$SH" .version-hook.sh 9.9.10 2>&1); RC=$?
+    assert_rc 1
+    assert_contains "$OUT" "install pin not found"
+}
+
 # --- Runner -------------------------------------------------------------------
 
 ALL_TESTS=$(declare -F | awk '{print $3}' | grep '^t_')
