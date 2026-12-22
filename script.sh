@@ -28,6 +28,8 @@ RETRY_DELAY="$DEFAULT_RETRY_DELAY"
 MODE="$DEFAULT_MODE"
 USER_AGENT="$DEFAULT_USER_AGENT"
 URL=""
+# The URL as shown and sent to notification channels: credentials redacted
+DISPLAY_URL=""
 BODY=""
 JQ_FILTER=""
 SELECTOR=""
@@ -118,6 +120,52 @@ byte_length() {
     printf '%s' "${#1}"
 }
 
+# is_secret_name <name> — does a query parameter or a header with this name
+# usually hold a credential? Redacting one too many is harmless.
+is_secret_name() {
+    local LC_ALL=C name="$1" rc=0
+    local re='token|secret|passw|passphrase|pwd|signature|credential|session|sessid|jwt|bearer|cookie|authorization|api[-_.]?key|(key|pass|sig)$|^appid$|(^|[^a-z0-9])(key|pass|sig|sid|auth|oauth|code|otp|hmac)([^a-z0-9]|$)'
+    # Percent-encoded names are compared decoded: api%5Fkey is api_key.
+    case "$name" in
+        *%*) name=${name//\\/}; name=$(printf '%b' "${name//%/\\x}") ;;
+    esac
+    shopt -s nocasematch
+    [[ "$name" =~ $re ]] || rc=1
+    shopt -u nocasematch
+    return "$rc"
+}
+
+# redact_url <url> — print the URL with its userinfo and the values of the
+# parameters that look like credentials replaced by "***".
+redact_url() {
+    local LC_ALL=C rest="$1" out="" authority piece
+    if [[ "$rest" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]]; then
+        out="${BASH_REMATCH[0]}"
+        rest="${rest#*://}"
+    fi
+    authority="${rest%%[/?#]*}"
+    rest="${rest#"$authority"}"
+    case "$authority" in
+        *@*) authority="***@${authority##*@}" ;;
+    esac
+    out="$out$authority"
+
+    while [ -n "$rest" ]; do
+        piece="${rest%%[?&;#]*}"
+        if [[ "$piece" == *=* ]] && is_secret_name "${piece%%=*}"; then
+            out="$out${piece%%=*}=***"
+            # The value may itself contain "?" or ";": drop it up to "&" or "#".
+            piece="${rest%%[&#]*}"
+        else
+            out="$out$piece"
+        fi
+        rest="${rest#"$piece"}"
+        out="$out${rest:0:1}"
+        rest="${rest:1}"
+    done
+    printf '%s' "$out"
+}
+
 log_to_file() {
     if [ -n "$LOG_FILE" ]; then
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
@@ -142,7 +190,7 @@ send_notification() {
     printf '%b%s%b\n' "${RED}${BOLD}" "╔══════════════════════════════════════════════════════════════╗" "$NC"
     printf '%b%s%b\n' "${RED}${BOLD}" "║  🔔  CHANGE DETECTED                                         ║" "$NC"
     printf '%b%s%b\n' "${RED}${BOLD}" "╚══════════════════════════════════════════════════════════════╝" "$NC"
-    printf '  %bURL:%b  %s\n' "$BOLD" "$NC" "$URL"
+    printf '  %bURL:%b  %s\n' "$BOLD" "$NC" "$DISPLAY_URL"
     printf '  %bTime:%b %s\n' "$BOLD" "$NC" "$(date '+%Y-%m-%d %H:%M:%S')"
     printf '  %bInfo:%b %s\n' "$BOLD" "$NC" "$message"
     echo ""
@@ -230,13 +278,13 @@ post_json() {
 
 send_slack() {
     local title="$1" message="$2" text
-    text=$(json_escape "*${title}*"$'\n'"${message}"$'\n'"${URL}")
+    text=$(json_escape "*${title}*"$'\n'"${message}"$'\n'"${DISPLAY_URL}")
     post_json "$SLACK_WEBHOOK" "{\"text\":${text}}" || log_warn "Slack notification failed"
 }
 
 send_discord() {
     local title="$1" message="$2" text
-    text=$(json_escape "**${title}**"$'\n'"${message}"$'\n'"${URL}")
+    text=$(json_escape "**${title}**"$'\n'"${message}"$'\n'"${DISPLAY_URL}")
     post_json "$DISCORD_WEBHOOK" "{\"content\":${text}}" || log_warn "Discord notification failed"
 }
 
@@ -248,7 +296,7 @@ send_telegram() {
     # need no escaping.
     curl_secret_url "${api}/bot${TELEGRAM_TOKEN}/sendMessage" -fs -X POST --max-time "$TIMEOUT" \
         --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-        --data-urlencode "text=${title}"$'\n'"${message}"$'\n'"${URL}" \
+        --data-urlencode "text=${title}"$'\n'"${message}"$'\n'"${DISPLAY_URL}" \
         >/dev/null 2>&1 || log_warn "Telegram notification failed"
 }
 
@@ -601,7 +649,7 @@ parse_args() {
                 if [ -z "$URL" ]; then
                     URL="$1"
                 else
-                    log_error "Unexpected argument: $1"
+                    log_error "Unexpected argument: $(redact_url "$1")"
                     exit 1
                 fi
                 shift
@@ -617,9 +665,15 @@ parse_args() {
 
     # Validate URL scheme (case-insensitive, as curl treats it)
     if [[ ! "$URL" =~ ^[Hh][Tt][Tt][Pp]([Ss])?:// ]]; then
-        log_error "Invalid URL: '$URL' — must start with http:// or https://"
+        # The scheme is missing or mistyped: drop all that precedes the last "@".
+        case "$URL" in
+            *@*) URL="@${URL##*@}" ;;
+        esac
+        log_error "Invalid URL: '$(redact_url "$URL")' — must start with http:// or https://"
         exit 1
     fi
+
+    DISPLAY_URL=$(redact_url "$URL")
 
     # Without "=", curl reads the value as a file name and says nothing when it
     # isn't there: the page would be watched signed out.
@@ -740,7 +794,7 @@ fetch_url() {
     ensure_work_dir
 
     while [ "$attempt" -le "$RETRIES" ]; do
-        log_verbose "Attempt $attempt/$RETRIES — fetching $URL"
+        log_verbose "Attempt $attempt/$RETRIES — fetching $DISPLAY_URL"
 
         local raw_output reason
         raw_output=$("${CURL_CMD[@]}" 2> "$WORK_DIR/curl.err") || {
@@ -782,7 +836,7 @@ fetch_url() {
         return 0
     done
 
-    log_error "All $RETRIES attempts failed for $URL"
+    log_error "All $RETRIES attempts failed for $DISPLAY_URL"
     log_to_file "FETCH_FAILED — All $RETRIES attempts failed"
     return 1
 }
@@ -1268,7 +1322,7 @@ print_watch_config() {
     [ "$QUIET" = true ] && return 0
 
     printf '%bConfiguration:%b\n' "$BOLD" "$NC"
-    config_line "URL:" "$URL"
+    config_line "URL:" "$DISPLAY_URL"
     config_line "Method:" "$METHOD"
     config_line "Mode:" "$MODE"
     if [ "$MODE" = website ] || [ "$MODE" = auto ]; then
@@ -1447,10 +1501,10 @@ main() {
     local start_time
     start_time=$(date +%s)
 
-    log_info "Starting watch on $URL"
+    log_info "Starting watch on $DISPLAY_URL"
     log_info "Press Ctrl+C to stop"
     echo ""
-    log_to_file "START — Watching $URL (interval=${INTERVAL}s, threshold=${THRESHOLD}%)"
+    log_to_file "START — Watching $DISPLAY_URL (interval=${INTERVAL}s, threshold=${THRESHOLD}%)"
 
     while true; do
         run_count=$((run_count + 1))
@@ -1556,7 +1610,7 @@ main() {
                 change_count=$((change_count + 1))
 
                 send_notification "Web Watcher — Change Detected" \
-                    "Change of ${change_pct}% detected on ${URL}"
+                    "Change of ${change_pct}% detected on ${DISPLAY_URL}"
 
                 log_to_file "CHANGE #${change_count} — ${change_pct}% change (HTTP $LAST_HTTP_CODE)"
 

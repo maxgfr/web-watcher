@@ -1813,6 +1813,67 @@ t_baseline_name_starting_with_a_dash() {
     assert_contains "$OUT" "No change"
 }
 
+# --- Credentials are not shown -------------------------------------------------
+
+redacted() {
+    WW_FN_DEPS=is_secret_name ww_fn redact_url "$1"
+}
+
+t_redact_url() {
+    assert_eq "$(redacted 'https://reader:pa@ss@h.test:8443/p?key=K&page=2#top')" 'https://***@h.test:8443/p?key=***&page=2#top'
+    assert_eq "$(redacted 'https://TOKEN@h.test')" 'https://***@h.test'
+    assert_eq "$(redacted 'https://h.test?API_KEY=K')" 'https://h.test?API_KEY=***'
+    assert_eq "$(redacted 'https://h.test/?api%5Fkey=K&X-Amz-Signature=S&token[]=T&code=C')" \
+        'https://h.test/?api%5Fkey=***&X-Amz-Signature=***&token[]=***&code=***'
+    # A secret holding other delimiters goes whole; so does one elsewhere.
+    assert_eq "$(redacted 'https://h.test/?token=a;b?c=d&x=1')" 'https://h.test/?token=***&x=1'
+    assert_eq "$(redacted 'https://h.test/a;jsessionid=J')" 'https://h.test/a;jsessionid=***'
+    assert_eq "$(redacted 'https://h.test/#access_token=T')" 'https://h.test/#access_token=***'
+    # The rest is printed as it is.
+    local url
+    for url in 'https://h.test/@user/x?q=me@h.test' 'http://h.test/a[1].json?ids={1,2}&q=a\tb%20c' \
+        'https://h.test/?keyword=shoes&author=bob&sort=asc&&empty=' "$(printf 'https://h.test/caf\351?q=\303\251')"; do
+        assert_eq "$(redacted "$url")" "$url"
+    done
+}
+
+t_credentials_in_url_are_redacted_everywhere() {
+    local url="http://reader:FAKEPASS@127.0.0.1:$PORT/a.json?key=EXAMPLE&page=2"
+    local shown="http://***@127.0.0.1:$PORT/a.json?key=***&page=2" hooks
+    mkdir -p "$TMP/shim"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' "$TMP/desktop.log" | tee "$TMP/shim/osascript" > "$TMP/shim/notify-send"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$TMP/curl-argv.log" "$(command -v curl)" > "$TMP/shim/curl"
+    chmod +x "$TMP/shim/osascript" "$TMP/shim/notify-send" "$TMP/shim/curl"
+    PATH="$TMP/shim:$PATH" WW_TELEGRAM_API="$BASE" trigger_change -v -l "$TMP/ww.log" \
+        --slack "$BASE/hook/slack" --discord "$BASE/hook/discord" \
+        --telegram-token 123:abc --telegram-chat 42 "$url"
+    assert_rc 2
+    assert_eq "$(hook_count)" "3"
+    hooks=$(cat "$HOOKS"/*.json)
+    assert_contains "$OUT" "$shown"
+    assert_contains "$(cat "$TMP/ww.log")" "$shown"
+    assert_contains "$hooks" "$shown"
+    assert_contains "$(cat "$TMP/desktop.log")" "$shown"
+    # The request itself still carries them.
+    assert_contains "$(cat "$TMP/curl-argv.log")" "$url"
+    OUT="$OUT$hooks$(cat "$TMP/ww.log" "$TMP/desktop.log")"
+    assert_not_contains "$OUT" "FAKEPASS"
+    assert_not_contains "$OUT" "EXAMPLE"
+
+    ww --once --retries 1 "http://reader:FAKEPASS@127.0.0.1:1/?key=EXAMPLE"
+    assert_rc 1
+    assert_contains "$OUT" "attempts failed for http://***@127.0.0.1:1/?key=***"
+    assert_not_contains "$OUT" "FAKEPASS"
+    # Rejected at startup, still not echoed.
+    ww --once "reader:FAKEPASS@h.test/?key=EXAMPLE"
+    assert_rc 1
+    assert_contains "$OUT" "Invalid URL: '***@h.test/?key=***'"
+    ww --once "$BASE/a.json" "http://reader:FAKEPASS@h.test/"
+    assert_rc 1
+    assert_contains "$OUT" "Unexpected argument: http://***@h.test/"
+    rm -rf "$TMP/shim" "$TMP/ww.log" "$TMP/desktop.log" "$TMP/curl-argv.log"
+}
+
 # --- Release: skill install pin -----------------------------------------------
 
 sha256_of() {

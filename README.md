@@ -193,6 +193,12 @@ through a config read on stdin, so they never show up in `ps`.
 
 Webhook calls fail loudly: an HTTP error from Slack, Discord or Telegram is reported with a `[WARN]` line instead of being ignored. Messages are sent as plain text, so URLs containing `_`, `*` or `&` are delivered unchanged.
 
+Credentials in the watched URL are used for the request only. Everywhere the URL
+is shown (terminal, log, desktop notification, Slack, Discord, Telegram), the
+`user:password@` part and the values of parameters named like a secret (`key`,
+`token`, `signature`, `password`, `code`…) are replaced by `***`. A secret in the
+path, or in a parameter with an ordinary name, cannot be recognized.
+
 ### Environment Variables
 
 | Variable | Description | Default |
@@ -317,7 +323,7 @@ With a threshold, a minor change below it does not replace the stored baseline, 
 Exit codes for `--once` mode:
 
 - `0` — No change detected, change below threshold, or first run
-- `1` — Fetch error, `--filter` failing on the response, or invalid option
+- `1` — Failed check (fetch error, [unusable response](#content-options), `--filter` failing) or invalid option
 - `2` — Change detected (meeting the threshold, if set)
 - `130` / `143` — Interrupted by SIGINT / SIGTERM before the check finished
 
