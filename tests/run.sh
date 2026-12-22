@@ -1744,6 +1744,58 @@ t_countdown_shown_on_a_tty() {
     assert_contains "$OUT" "Next check in"
 }
 
+# --- Failures told apart from "no change" --------------------------------------
+
+t_url_with_brackets_or_braces_is_literal() {
+    cp "$FIXTURES/a.json" "$SERVE/a[1].json"
+    ww --once --retries 1 "$BASE/a[1].json"
+    assert_rc 0
+    ww --once --retries 1 --baseline-file "$TMP/braces" "$BASE/a.json?ids={1,2}"
+    assert_rc 0
+    assert_eq "$(cat "$TMP/braces")" "$(ww --once --baseline-file "$TMP/plain" "$BASE/a.json"; cat "$TMP/plain")"
+    rm -f "$SERVE/a[1].json" "$TMP/braces" "$TMP/plain"
+}
+
+t_failed_request_says_why() {
+    ww --once --retries 1 http://127.0.0.1:1/
+    assert_rc 1
+    assert_contains "$OUT" "Request failed (attempt 1/1): (7)"
+}
+
+t_missing_cookie_file_is_refused() {
+    ww --once --retries 1 --cookie "$TMP/no-such-cookies.txt" "$BASE/a.json"
+    assert_rc 1
+    assert_contains "$OUT" "Cookie file not found"
+    ww --once --retries 1 --cookie "session=abc" "$BASE/a.json"
+    assert_rc 0
+}
+
+t_threshold_without_diff_is_refused() {
+    # Every change would measure 0% and be reported as minor.
+    local c bin
+    mkdir -p "$TMP/nodiff"
+    for c in "$SH" sleep curl awk sed tr cat mktemp mv rm mkdir date wc head tail grep dirname; do
+        bin=$(command -v "$c") && ln -sf "$bin" "$TMP/nodiff/"
+    done
+    PATH="$TMP/nodiff" ww --once --threshold 5 "$BASE/a.json"
+    assert_rc 1
+    assert_contains "$OUT" "diff (required for --threshold)"
+    PATH="$TMP/nodiff" ww --once "$BASE/a.json"
+    assert_rc 0
+    rm -rf "$TMP/nodiff"
+}
+
+t_baseline_name_starting_with_a_dash() {
+    local here="$PWD"
+    cd "$TMP" || return
+    ww --once --baseline-file -dash.txt "$BASE/a.json"
+    ww --once --baseline-file -dash.txt "$BASE/a.json"
+    rm -f -- -dash.txt
+    cd "$here" || return
+    assert_rc 0
+    assert_contains "$OUT" "No change"
+}
+
 # --- Release: skill install pin -----------------------------------------------
 
 sha256_of() {

@@ -53,7 +53,7 @@ sudo ln -s "$(pwd)/script.sh" /usr/local/bin/web-watcher
 
 ### Dependencies
 
-Only `curl` is required. `jq` is needed if you use the `--filter` option; jq 1.7 or newer also normalizes JSON responses one field per line. In `website` mode, `webindex` is recommended for the most accurate HTML-to-text extraction (`brew install maxgfr/tap/webindex`); the Homebrew formula for `web-watcher` installs it automatically. `perl` (present on macOS and nearly every Linux distribution) is recommended as a fallback; without either tool, a sed/awk fallback is used. `python3` is only needed to run the test suite.
+Only `curl` is required, plus `diff` for `--threshold`. `jq` is needed if you use the `--filter` option; jq 1.7 or newer also normalizes JSON responses one field per line. In `website` mode, `webindex` is recommended for the most accurate HTML-to-text extraction (`brew install maxgfr/tap/webindex`); the Homebrew formula for `web-watcher` installs it automatically. `perl` (present on macOS and nearly every Linux distribution) is recommended as a fallback; without either tool, a sed/awk fallback is used. `python3` is only needed to run the test suite.
 
 **macOS:**
 ```bash

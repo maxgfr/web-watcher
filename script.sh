@@ -381,6 +381,11 @@ check_dependencies() {
         HAS_DIFF=true
     else
         HAS_DIFF=false
+        # Without diff every change measures 0%: none would ever be reported.
+        if ! [[ "$THRESHOLD" =~ ^0*(\.0*)?$ ]]; then
+            missing+=("diffutils")
+            reasons+=("diff (required for --threshold)")
+        fi
     fi
 
     if [ ${#missing[@]} -gt 0 ]; then
@@ -616,6 +621,13 @@ parse_args() {
         exit 1
     fi
 
+    # Without "=", curl reads the value as a file name and says nothing when it
+    # isn't there: the page would be watched signed out.
+    if [ -n "$COOKIES" ] && [[ "$COOKIES" != *=* ]] && [ ! -r "$COOKIES" ]; then
+        log_error "Cookie file not found: '$COOKIES' (a cookie string is written name=value)"
+        exit 1
+    fi
+
     # One Telegram setting without the other would be silently ignored.
     if { [ -n "$TELEGRAM_TOKEN" ] && [ -z "$TELEGRAM_CHAT_ID" ]; } ||
         { [ -z "$TELEGRAM_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; }; then
@@ -673,7 +685,9 @@ prepare_output_paths() {
 RESPONSE_DELIM="__WW_DELIM_7f3a9e__"
 
 build_curl_cmd() {
-    CURL_CMD=(curl -s -w "\n${RESPONSE_DELIM}HTTP_CODE:%{http_code}\n${RESPONSE_DELIM}CONTENT_TYPE:%{content_type}" --max-time "$TIMEOUT")
+    # -g: "[1]" or "{a,b}" in the URL is sent as it is. curl would otherwise
+    # refuse it, or fetch several URLs and glue their bodies together.
+    CURL_CMD=(curl -g -sS -w "\n${RESPONSE_DELIM}HTTP_CODE:%{http_code}\n${RESPONSE_DELIM}CONTENT_TYPE:%{content_type}" --max-time "$TIMEOUT")
 
     # Method
     CURL_CMD+=(-X "$METHOD")
@@ -723,13 +737,15 @@ fetch_url() {
     local attempt=1
 
     build_curl_cmd
+    ensure_work_dir
 
     while [ "$attempt" -le "$RETRIES" ]; do
         log_verbose "Attempt $attempt/$RETRIES — fetching $URL"
 
-        local raw_output
-        raw_output=$("${CURL_CMD[@]}" 2>/dev/null) || {
-            log_warn "Request failed (attempt $attempt/$RETRIES)"
+        local raw_output reason
+        raw_output=$("${CURL_CMD[@]}" 2> "$WORK_DIR/curl.err") || {
+            reason=$(head -n 1 "$WORK_DIR/curl.err")
+            log_warn "Request failed (attempt $attempt/$RETRIES)${reason:+: ${reason#curl: }}"
             if [ "$attempt" -lt "$RETRIES" ]; then
                 log_verbose "Retrying in ${RETRY_DELAY}s..."
                 wait_sleep "$RETRY_DELAY"
@@ -1489,7 +1505,7 @@ main() {
             # alike, so a change made while no watcher ran is still reported.
             # An empty file (pre-created with touch or mktemp) is no baseline.
             if [ -n "$BASELINE_FILE" ] && [ -s "$BASELINE_FILE" ]; then
-                previous_content=$(cat "$BASELINE_FILE")
+                previous_content=$(cat -- "$BASELINE_FILE")
                 log_verbose "Loaded baseline from $BASELINE_FILE ($(byte_length "$previous_content") bytes)"
                 if [ "$ONCE" = false ]; then
                     log_info "Resumed baseline from $BASELINE_FILE"
