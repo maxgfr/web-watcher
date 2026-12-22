@@ -419,6 +419,11 @@ print_usage() {
 
 # --- Dependency Check ---
 
+# threshold_is_zero — any change counts, its size is only informative
+threshold_is_zero() {
+    [[ "$THRESHOLD" =~ ^0*(\.0*)?$ ]]
+}
+
 check_dependencies() {
     # Package names (for the install command) and reasons (for the message)
     local missing=() reasons=()
@@ -438,7 +443,7 @@ check_dependencies() {
     else
         HAS_DIFF=false
         # Without diff every change measures 0%: none would ever be reported.
-        if ! [[ "$THRESHOLD" =~ ^0*(\.0*)?$ ]]; then
+        if ! threshold_is_zero; then
             missing+=("diffutils")
             reasons+=("diff (required for --threshold)")
         fi
@@ -1357,10 +1362,15 @@ process_content() {
 
 # --- Change Detection ---
 
+# diff exits 1 when the texts differ: only above that did it fail.
 diff_lines() {
-    diff -a <(printf '%s\n' "$1") <(printf '%s\n' "$2") 2>/dev/null || true
+    diff -a <(printf '%s\n' "$1") <(printf '%s\n' "$2") 2>/dev/null || [ $? -eq 1 ]
 }
 
+# calculate_change_percent <old> <new> — print the share of changed lines, not
+# rounded for display: the threshold is compared with this value. Ten decimals
+# absorb the binary error of the division (57 lines of 100 is exactly 57).
+# Fails when diff does.
 calculate_change_percent() {
     local old="$1"
     local new="$2"
@@ -1390,9 +1400,23 @@ calculate_change_percent() {
             changed = (removed > added) ? removed : added
             total = (old_lines > new_lines) ? old_lines : new_lines
             if (total == 0) total = 1
-            printf "%.2f", (changed / total) * 100
+            printf "%.10f", (changed / total) * 100
         }
     ' <(printf '%s\n' "$old") <(printf '%s\n' "$new") -
+}
+
+# format_percent <percent> — print it with two decimals, or with as many more
+# as it takes to stay above zero and on the right side of the threshold:
+# "0.00%" or "5.00% < 5%" would contradict what is being reported.
+format_percent() {
+    LC_ALL=C awk -v p="$1" -v t="$THRESHOLD" 'BEGIN {
+        p += 0; t += 0
+        for (d = 2; d < 10; d++) {
+            shown = sprintf("%." d "f", p) + 0
+            if ((shown > 0) == (p > 0) && (shown >= t) == (p >= t)) break
+        }
+        printf "%." d "f", p
+    }'
 }
 
 # 0 (true) if change percentage $1 reaches threshold $2.
@@ -1415,7 +1439,8 @@ show_diff() {
         echo -e "${DIM}+++ current${NC}"
         # Only unified diffs have two file headers to replace with our labels.
         # Keep diff_lines in normal format for the change-percentage counters.
-        diff -au <(printf '%s\n' "$old") <(printf '%s\n' "$new") 2>/dev/null | tail -n +3 || true
+        diff -au <(printf '%s\n' "$old") <(printf '%s\n' "$new") 2>/dev/null | tail -n +3 ||
+            [ $? -eq 1 ] || log_warn "diff failed, no details to show"
     else
         echo -e "${YELLOW}(diff not available — install diffutils)${NC}"
     fi
@@ -1743,6 +1768,22 @@ main() {
             continue
         fi
 
+        # Measure the change. Without a size a threshold cannot be applied: the
+        # check fails. When any change counts, it is reported all the same.
+        local change_pct="" shown_pct="" change_label="Change of unknown size"
+        if [ "$has_baseline" = true ] && [ "$current_content" != "$previous_content" ]; then
+            change_pct=$(calculate_change_percent "$previous_content" "$current_content") || change_pct=""
+            if [ -n "$change_pct" ]; then
+                shown_pct=$(format_percent "$change_pct")
+                change_label="Change of ${shown_pct}%"
+            elif ! threshold_is_zero; then
+                log_error "Check failed: the change could not be measured (diff failed); baseline kept"
+                end_failed_check "CHECK_FAILED — diff failed, change not measured" \
+                    "$run_count" "$change_count" "$success_count"
+                continue
+            fi
+        fi
+
         success_count=$((success_count + 1))
         if [ -z "$resolved_mode" ] && [ "$not_modified" = false ]; then
             resolved_mode="$mode"
@@ -1787,20 +1828,16 @@ main() {
                 log_verbose "No change ($(byte_length "$current_content") bytes)"
             fi
         else
-            # Calculate change percentage
-            local change_pct
-            change_pct=$(calculate_change_percent "$previous_content" "$current_content")
-
-            log_verbose "Change detected: ${change_pct}% (threshold: ${THRESHOLD}%)"
+            log_verbose "$change_label (threshold: ${THRESHOLD}%)"
 
             # Check threshold
-            if exceeds_threshold "$change_pct" "$THRESHOLD"; then
+            if threshold_is_zero || exceeds_threshold "$change_pct" "$THRESHOLD"; then
                 change_count=$((change_count + 1))
 
                 send_notification "Web Watcher — Change Detected" \
-                    "Change of ${change_pct}% detected on ${DISPLAY_URL}"
+                    "${change_label} detected on ${DISPLAY_URL}"
 
-                log_to_file "CHANGE #${change_count} — ${change_pct}% change (HTTP $LAST_HTTP_CODE)"
+                log_to_file "CHANGE #${change_count} — ${shown_pct:-?}% change (HTTP $LAST_HTTP_CODE)"
 
                 # Show diff
                 if [ "$SHOW_DIFF" = true ]; then
@@ -1817,7 +1854,7 @@ main() {
                 local ts
                 ts=$(date '+%H:%M:%S')
                 [ "$QUIET" = false ] && printf "  ${DIM}[%s] Check #%d — Minor change (%s%% < %s%% threshold)${NC}\n" \
-                    "$ts" "$run_count" "$change_pct" "$THRESHOLD"
+                    "$ts" "$run_count" "$shown_pct" "$THRESHOLD"
             fi
         fi
 

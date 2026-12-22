@@ -275,7 +275,7 @@ terminal: a log file, a cron mail or an agent transcript gets plain lines.
 
 In website mode, the compared text has one line per block (paragraph,
 list item, table cell, heading…). The change percentage is the share of these
-lines that differ. Source line breaks become spaces, including inside `<pre>`
+lines that differ; the threshold is compared with the exact value, not the rounded one displayed. Source line breaks become spaces, including inside `<pre>`
 blocks; `<br>` starts a new line. Page chrome (nav, header, footer, aside) and
 cookie-banner lines are removed by default; use `--full-page` to keep them.
 
@@ -472,6 +472,18 @@ export WW_TELEGRAM_TOKEN=123456:ABC-DEF WW_TELEGRAM_CHAT_ID=987654321
 ```
 
 ## Upgrading
+
+### From 1.5.1
+
+- An empty response no longer replaces a non-empty baseline: the check fails
+  (exit 1) instead of reporting a change. Add `--allow-empty` for a page that
+  can really become empty.
+- POST, PATCH and other non-idempotent requests are sent once per check instead
+  of up to three times. Add `--retries 3` if sending them again is harmless, as
+  for a search API.
+- `-n 1` without a baseline makes one request, not two.
+- Giving the same file to `--log`, `--baseline-file` or `--cookie` is an error.
+- Credentials in the URL are shown as `***`.
 
 ### To 1.5.0
 

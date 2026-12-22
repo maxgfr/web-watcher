@@ -2189,6 +2189,47 @@ t_html_extraction_failure_keeps_baseline() {
     rm -rf "$TMP/shim"
 }
 
+# --- Measuring the change ------------------------------------------------------
+
+t_diff_failure_is_not_a_minor_change() {
+    mkdir -p "$TMP/shim"
+    printf '#!/bin/sh\nexit 2\n' > "$TMP/shim/diff"
+    chmod +x "$TMP/shim/diff"
+    printf 'good\n' > "$TMP/baseline"
+    printf 'new\n' > "$SERVE/page.txt"
+    PATH="$TMP/shim:$PATH" ww --once -p 5 --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_check_failed "the change could not be measured"
+    # Without a threshold the size is only informative: report the change.
+    PATH="$TMP/shim:$PATH" ww --once --diff --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 2
+    assert_contains "$OUT" "Change of unknown size detected"
+    assert_contains "$OUT" "[WARN] diff failed"
+    rm -rf "$TMP/shim"
+}
+
+t_threshold_compared_before_rounding() {
+    seq 22000 > "$TMP/baseline"
+    { seq 22000; echo more; } > "$SERVE/page.txt"
+    ww --once -p 0.005 --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 0
+    assert_contains "$OUT" "Minor change (0.0045% < 0.005% threshold)"
+    ww --once -p 0.001 --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 2
+    assert_contains "$OUT" "Change of 0.005% detected"
+
+    # 4.998% is not 5%, and exactly 57% is 57%.
+    seq 10000 > "$TMP/baseline"
+    seq 10526 > "$SERVE/page.txt"
+    ww --once -p 5 --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 0
+    assert_contains "$OUT" "Minor change (4.997% < 5% threshold)"
+    seq 43 > "$TMP/baseline"
+    seq 100 > "$SERVE/page.txt"
+    ww --once -p 57 --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 2
+    assert_contains "$OUT" "Change of 57.00% detected"
+}
+
 # --- Release: skill install pin -----------------------------------------------
 
 sha256_of() {
