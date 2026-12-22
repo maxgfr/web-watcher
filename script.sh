@@ -32,6 +32,8 @@ USER_AGENT="$DEFAULT_USER_AGENT"
 URL=""
 # The URL as shown and sent to notification channels: credentials redacted
 DISPLAY_URL=""
+# true when the request carries credentials: what it fetches is kept private
+PRIVATE=false
 BODY=""
 JQ_FILTER=""
 SELECTOR=""
@@ -373,7 +375,7 @@ print_usage() {
     echo ""
     echo "Output Options:"
     echo "  -l, --log <file>            Log changes to a file"
-    echo "  --snapshot-dir <dir>        Save snapshots of each response"
+    echo "  --snapshot-dir <dir>        Save the first response and each notified change"
     echo "  --diff                      Show unified diff of changes"
     echo "  --no-sound                  Disable terminal bell and macOS notification sound"
     echo "  -q, --quiet                 Suppress info output (only show changes)"
@@ -677,6 +679,15 @@ parse_args() {
     fi
 
     DISPLAY_URL=$(redact_url "$URL")
+    if [ -n "$AUTH" ] || [ -n "$COOKIES" ] || [ "$DISPLAY_URL" != "$URL" ]; then
+        PRIVATE=true
+    elif [ ${#HEADERS[@]} -gt 0 ]; then
+        local header
+        for header in "${HEADERS[@]}"; do
+            # "@file" makes curl read the headers from a file: assume secrets.
+            if [[ "$header" == @* ]] || is_secret_name "${header%%[:;]*}"; then PRIVATE=true; fi
+        done
+    fi
 
     if [ -z "$RETRIES" ]; then
         # RFC 9110: only these methods can be sent again without repeating
@@ -726,25 +737,58 @@ prepare_parent_dir() {
     [ "$dir" = "$file" ] && dir="."
     [ -z "$dir" ] && dir="/"
     if ! mkdir -p -- "$dir" 2>/dev/null || [ ! -d "$dir" ] || [ ! -w "$dir" ] ||
-        { [ -e "$file" ] && [ ! -w "$file" ]; }; then
+        [ -d "$file" ] || { [ -e "$file" ] && [ ! -w "$file" ]; }; then
         log_error "$option: cannot write '$file'"
         exit 1
     fi
 }
 
+# check_path_conflicts — refuse to give one file two roles. "-ef" compares the
+# files themselves, so "./x", a symlink, a hard link or another letter case on
+# a case-insensitive disk are all recognized. It needs both files to exist:
+# the log, created anyway by its first line, is created first.
+check_path_conflicts() {
+    local conflict="" created=false
+    if [ -n "$LOG_FILE" ] && [ -n "$BASELINE_FILE" ]; then
+        if [ ! -e "$LOG_FILE" ] && [ ! -L "$LOG_FILE" ]; then created=true; fi
+        if ! { : >> "$LOG_FILE"; } 2>/dev/null; then
+            log_error "--log: cannot write '$LOG_FILE'"
+            exit 1
+        fi
+        if [ "$LOG_FILE" -ef "$BASELINE_FILE" ]; then
+            conflict="--log and --baseline-file"
+        fi
+        if [ "$created" = true ] && [ -n "$conflict" ]; then rm -f -- "$LOG_FILE"; fi
+    fi
+    # A cookie string is no file name, and matches nothing here.
+    if [ -n "$COOKIES" ]; then
+        if [ -n "$LOG_FILE" ] && [ "$COOKIES" -ef "$LOG_FILE" ]; then
+            conflict="--cookie and --log"
+        elif [ -n "$BASELINE_FILE" ] && [ "$COOKIES" -ef "$BASELINE_FILE" ]; then
+            conflict="--cookie and --baseline-file"
+        fi
+    fi
+    if [ -n "$conflict" ]; then
+        log_error "$conflict are the same file: use a different path for each"
+        exit 1
+    fi
+}
+
 prepare_output_paths() {
-    if [ -n "$LOG_FILE" ]; then
-        prepare_parent_dir "--log" "$LOG_FILE"
-    fi
-    if [ -n "$BASELINE_FILE" ]; then
-        prepare_parent_dir "--baseline-file" "$BASELINE_FILE"
-    fi
+    # The directory first: a file option naming the same path is then refused.
     if [ -n "$SNAPSHOT_DIR" ]; then
         if ! mkdir -p -- "$SNAPSHOT_DIR" 2>/dev/null || [ ! -w "$SNAPSHOT_DIR" ]; then
             log_error "--snapshot-dir: cannot write '$SNAPSHOT_DIR'"
             exit 1
         fi
     fi
+    if [ -n "$LOG_FILE" ]; then
+        prepare_parent_dir "--log" "$LOG_FILE"
+    fi
+    if [ -n "$BASELINE_FILE" ]; then
+        prepare_parent_dir "--baseline-file" "$BASELINE_FILE"
+    fi
+    check_path_conflicts
 }
 
 # --- Build curl command ---
@@ -1310,6 +1354,17 @@ show_diff() {
     fi
 }
 
+# create_file <file> — create it empty, failing if it exists (so a planted
+# symlink is never followed). Content fetched with credentials is only
+# readable by its owner; otherwise the umask decides.
+create_file() {
+    (
+        set -C
+        if [ "$PRIVATE" = true ]; then umask 077; fi
+        : > "$1"
+    ) 2>/dev/null
+}
+
 # --- Snapshot ---
 
 save_snapshot() {
@@ -1320,12 +1375,23 @@ save_snapshot() {
         return
     fi
 
-    mkdir -p "$SNAPSHOT_DIR"
+    mkdir -p -- "$SNAPSHOT_DIR"
 
     local timestamp
     timestamp=$(date '+%Y%m%d_%H%M%S')
-    local filename="${SNAPSHOT_DIR}/snapshot_${timestamp}_${label}.txt"
+    local base="${SNAPSHOT_DIR}/snapshot_${timestamp}_${label}" n=1
+    local filename="$base.txt"
 
+    # Two watches can share the directory and the second: never overwrite, take
+    # the next free name. create_file fails if another run took it meanwhile.
+    until create_file "$filename"; do
+        if [ ! -e "$filename" ] && [ ! -L "$filename" ]; then
+            log_error "Cannot write snapshot $filename"
+            exit 1
+        fi
+        n=$((n + 1))
+        filename="${base}-${n}.txt"
+    done
     printf '%s\n' "$content" > "$filename"
     log_verbose "Snapshot saved: $filename"
 }
@@ -1462,11 +1528,15 @@ cleanup() {
 
 # persist_baseline <content> — write the current baseline to --baseline-file
 # Written to a temporary file in the same directory, then renamed: a crash or
-# a full disk mid-write cannot leave a truncated baseline behind.
+# a full disk mid-write cannot leave a truncated baseline behind. An existing
+# baseline is copied first, for its permissions (and owner, when root runs).
 persist_baseline() {
     if [ -n "$BASELINE_FILE" ]; then
         local tmp="${BASELINE_FILE}.tmp.$$"
-        if ! { printf '%s\n' "$1" > "$tmp" && mv -f -- "$tmp" "$BASELINE_FILE"; } 2>/dev/null; then
+        rm -f -- "$tmp"
+        if ! { create_file "$tmp" &&
+            { [ ! -e "$BASELINE_FILE" ] || cp -p -- "$BASELINE_FILE" "$tmp"; } &&
+            printf '%s\n' "$1" > "$tmp" && mv -f -- "$tmp" "$BASELINE_FILE"; } 2>/dev/null; then
             rm -f -- "$tmp"
             log_error "Cannot write baseline file $BASELINE_FILE"
             exit 1

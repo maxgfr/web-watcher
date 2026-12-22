@@ -1924,6 +1924,132 @@ t_redirected_post_is_not_posted_again() {
     done
 }
 
+# --- Files the watcher writes --------------------------------------------------
+
+mode_of() {
+    # ls rather than stat: its options differ between GNU and BSD.
+    ls -ld "$1" | cut -c 1-10
+}
+
+t_baseline_permissions_are_kept() {
+    local mode expected
+    (umask 022; ww --once --baseline-file "$TMP/baseline" "$BASE/a.json")
+    assert_eq "$(mode_of "$TMP/baseline")" "-rw-r--r--"
+    for mode in 600:-rw------- 664:-rw-rw-r--; do
+        expected=${mode#*:}
+        printf 'old\n' > "$TMP/baseline"
+        chmod "${mode%%:*}" "$TMP/baseline"
+        (umask 022; ww --once --baseline-file "$TMP/baseline" "$BASE/a.json")
+        assert_eq "$(cat "$TMP/baseline")" "$(as_compared_json "$SERVE/a.json")"
+        assert_eq "$(mode_of "$TMP/baseline")" "$expected"
+    done
+}
+
+t_authenticated_content_is_private() {
+    local n=0 file
+    check_private() {
+        n=$((n + 1))
+        (umask 022; ww --once --baseline-file "$TMP/private$n" --snapshot-dir "$TMP/snaps$n" "$@")
+        for file in "$TMP/private$n" "$TMP/snaps$n"/*; do
+            assert_eq "$(mode_of "$file")" "-rw-------"
+        done
+        rm -rf "$TMP/private$n" "$TMP/snaps$n"
+    }
+    check_private --auth user:pass "$BASE/a.json"
+    check_private --cookie session=abc "$BASE/a.json"
+    check_private -H 'authorization: Bearer x' "$BASE/a.json"
+    check_private -H 'Accept: */*' -H 'X-Api-Key: x' "$BASE/a.json"
+    check_private "$BASE/a.json?token=x"
+    unset -f check_private
+}
+
+t_baseline_temp_name_symlink_not_followed() {
+    # Another user of a shared /tmp could plant the temporary name.
+    mkdir -p "$TMP/shared"
+    printf 'precious\n' > "$TMP/victim"
+    # exec keeps the PID the name is made of.
+    # shellcheck disable=SC2016
+    OUT=$(LC_ALL="$LOC" "$SH" -c 'ln -s "$1" "$2.tmp.$$"; exec "$3" "$4" --once --baseline-file "$2" "$5"' _ \
+        "$TMP/victim" "$TMP/shared/b" "$SH" "$SCRIPT" "$BASE/a.json" 2>&1)
+    RC=$?
+    assert_rc 0
+    assert_eq "$(cat "$TMP/victim")" "precious"
+    if [ -L "$TMP/shared/b" ]; then fail "baseline is the planted symlink"; else pass; fi
+    rm -rf "$TMP/shared" "$TMP/victim"
+}
+
+t_same_file_for_two_options_is_refused() {
+    local dir="$TMP/same" here="$PWD" other
+    mkdir -p "$dir/sub"
+    printf 'session\n' > "$dir/cookies"
+    printf '[log entry]\n' > "$dir/events"
+    ln -s events "$dir/link"
+    ln -s new "$dir/dangling"
+    ln "$dir/events" "$dir/hard"
+    cd "$dir" || return
+    for other in events ./events "$dir/sub/../events" link hard; do
+        ww --once --log events --baseline-file "$other" "$BASE/a.json"
+        assert_rc 1
+        assert_contains "$OUT" "--log and --baseline-file are the same file"
+        assert_not_contains "$OUT" "Starting watch"
+        assert_eq "$(cat events)" "[log entry]"
+    done
+    # Neither exists yet: nothing is left behind.
+    for other in new ./new dangling; do
+        ww --once --log new --baseline-file "$other" "$BASE/a.json"
+        assert_rc 1
+        assert_contains "$OUT" "--log and --baseline-file are the same file"
+        if [ -e new ]; then fail "log created by a refused run"; else pass; fi
+    done
+    for other in --log --baseline-file; do
+        ww --once --cookie cookies "$other" ./cookies "$BASE/a.json"
+        assert_rc 1
+        assert_contains "$OUT" "--cookie and $other are the same file"
+        assert_eq "$(cat cookies)" "session"
+        ww --once --snapshot-dir snaps "$other" ./snaps "$BASE/a.json"
+        assert_rc 1
+        assert_contains "$OUT" "$other: cannot write"
+    done
+    # Different files side by side are fine.
+    ww --once --log snaps/log --baseline-file snaps/base --snapshot-dir snaps "$BASE/a.json"
+    assert_rc 0
+    cd "$here" || return
+    rm -rf "$dir"
+}
+
+t_snapshots_of_two_runs_do_not_collide() {
+    # Both runs within the same second.
+    mkdir -p "$TMP/shim"
+    printf '#!/bin/sh\necho 20260101_000000\n' > "$TMP/shim/date"
+    chmod +x "$TMP/shim/date"
+    local n
+    for n in one two three; do
+        printf '%s\n' "$n" > "$SERVE/n.txt"
+        LC_ALL=C PATH="$TMP/shim:$PATH" "$SH" -c '
+            eval "$1"; PRIVATE=false SNAPSHOT_DIR="$2"; log_verbose() { :; }
+            save_snapshot "$3" initial' _ \
+            "$(sed -n '/^create_file() [{]/,/^[}]/p;/^save_snapshot() [{]/,/^[}]/p' "$SCRIPT")" \
+            "$TMP/snaps" "$(cat "$SERVE/n.txt")"
+    done
+    assert_eq "$(cd "$TMP/snaps" && echo *)" \
+        "snapshot_20260101_000000_initial-2.txt snapshot_20260101_000000_initial-3.txt snapshot_20260101_000000_initial.txt"
+    assert_eq "$(cat "$TMP/snaps"/*)" "$(printf 'two\nthree\none')"
+    rm -rf "$TMP/shim" "$TMP/snaps"
+}
+
+t_snapshots_saved_for_first_response_and_changes() {
+    # What the README and --help promise: unchanged checks write nothing.
+    run_bg -i 1 -n 4 --snapshot-dir "$TMP/snaps" "$BASE/a.json"
+    sleep 2.5
+    sed 's/"price": 10/"price": 12/' "$FIXTURES/a.json" > "$SERVE/a.json"
+    wait_bg 10
+    assert_rc 0
+    assert_eq "$(find "$TMP/snaps" -name '*_initial.txt' | wc -l | tr -d ' ')" "1"
+    assert_eq "$(find "$TMP/snaps" -name '*_change_1.txt' | wc -l | tr -d ' ')" "1"
+    assert_eq "$(find "$TMP/snaps" -type f | wc -l | tr -d ' ')" "2"
+    rm -rf "$TMP/snaps"
+}
+
 # --- Release: skill install pin -----------------------------------------------
 
 sha256_of() {

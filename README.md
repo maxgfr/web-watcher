@@ -21,7 +21,7 @@
 - **Custom headers & auth** — Bearer tokens, cookies, Basic auth, custom User-Agent
 - **POST support** — watch API search endpoints with custom request bodies
 - **Retry logic** — configurable attempts per check, with a fixed delay between them (a POST is sent once unless you ask for retries)
-- **Snapshots** — save every response to disk for later analysis
+- **Snapshots** — save the first response and each notified change to disk for later analysis
 - **Diff output** — see exactly what changed between checks
 - **Logging** — timestamped log file of all changes
 - **Cron-friendly** — `--once` mode for single checks with exit codes
@@ -155,13 +155,18 @@ their method on every redirect: add `--no-follow` if that matters.
 | `--retry-delay <secs>` | Fixed delay between attempts | `5` |
 
 `--log`, `--baseline-file` and `--snapshot-dir` create missing parent
-directories at startup; a path that cannot be written is an error before the
-first fetch. An empty baseline file (pre-created with `touch` or `mktemp`)
+directories at startup; a path that cannot be written, or the same file given to
+two options, is an error before the first fetch. An empty baseline file (pre-created with `touch` or `mktemp`)
 counts as no baseline.
 
 With a non-empty `--baseline-file`, a continuous watch resumes it and compares
 from the first check (`Resumed baseline from …`), so a change made while no
 watcher ran is reported. Use a new path for a fresh baseline.
+
+A baseline keeps its permissions when it is updated. When the request carries
+credentials (`--auth`, `--cookie`, an `Authorization`- or API-key-like header, or
+credentials in the URL), a new baseline and the snapshots are readable only by
+you.
 
 ### Content Options
 
@@ -224,12 +229,18 @@ path, or in a parameter with an ordinary name, cannot be recognized.
 | Option | Description | Default |
 |---|---|---|
 | `-l, --log <file>` | Log changes to file | — |
-| `--snapshot-dir <dir>` | Save response snapshots | — |
+| `--snapshot-dir <dir>` | Save the first response and each notified change | — |
 | `--diff` | Show unified diff on change | disabled |
 | `--no-sound` | Disable the terminal bell and the macOS notification sound | enabled |
 | `-q, --quiet` | Only show changes | disabled |
 | `-v, --verbose` | Debug output | disabled |
 | `--no-color` | Disable colors | enabled |
+
+A snapshot is one file: `snapshot_<date>_<time>_initial.txt` when a baseline is
+captured, `…_change_<n>.txt` for each notified change. Checks that find nothing
+new, or a change below the threshold, write no file, so a watch left running
+does not fill the disk. Several watches can share a directory: a name already
+taken gets a `-2`, `-3`… suffix instead of being overwritten.
 
 Colors and the `Next check in…` countdown only appear when stdout is a
 terminal: a log file, a cron mail or an agent transcript gets plain lines.
@@ -477,7 +488,7 @@ blocks lose their internal line breaks.
 - **Use `--verbose`** to debug header/response issues
 - **Combine `--diff` with `--log`** to keep full audit trails
 - **Use `--threshold`** to avoid false positives on dynamic sites (ads, timestamps, etc.)
-- **Use `--snapshot-dir`** to build a history of responses you can analyze later
+- **Use `--snapshot-dir`** to build a history of the changes you can analyze later
 - **JSON API?** Always use `-f` to target the fields you care about — avoids noise from metadata changes
 
 ## Tests
