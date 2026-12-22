@@ -2050,6 +2050,145 @@ t_snapshots_saved_for_first_response_and_changes() {
     rm -rf "$TMP/snaps"
 }
 
+# --- A failed check never replaces the baseline --------------------------------
+
+assert_check_failed() {
+    assert_rc 1
+    assert_contains "$OUT" "$1"
+    assert_not_contains "$OUT" "CHANGE DETECTED"
+    assert_not_contains "$OUT" "No change"
+    assert_eq "$(cat "$TMP/baseline")" "good"
+}
+
+t_empty_response_keeps_baseline() {
+    printf 'good\n' > "$TMP/baseline"
+    : > "$SERVE/page.txt"
+    ww --once --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_check_failed "Check failed: empty response (HTTP 200)"
+    printf ' \n\n' > "$SERVE/page.txt"
+    ww --once --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_check_failed "add --allow-empty"
+    # A continuous watch reports it, goes on, and sees the page come back.
+    run_bg -i 1 -n 3 -l "$TMP/ww.log" --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    wait_for_output "Check failed" 5 || fail "failure not reported"
+    printf 'good\n' > "$SERVE/page.txt"
+    wait_bg 10
+    assert_rc 0
+    assert_contains "$OUT" "No change"
+    assert_not_contains "$OUT" "CHANGE DETECTED"
+    assert_contains "$(cat "$TMP/ww.log")" "CHECK_FAILED"
+    rm -f "$TMP/ww.log"
+}
+
+t_empty_response_with_filter_fails() {
+    : > "$SERVE/a.json"
+    printf 'good\n' > "$TMP/baseline"
+    ww --once -f .price --baseline-file "$TMP/baseline" "$BASE/a.json"
+    assert_check_failed "nothing for --filter to read"
+    # No first baseline from it either.
+    rm -f "$TMP/baseline"
+    ww --once -f .price --baseline-file "$TMP/baseline" "$BASE/a.json"
+    assert_rc 1
+    if [ -e "$TMP/baseline" ]; then fail "baseline written from an empty response"; else pass; fi
+    # A filter that selects nothing from a JSON response is a result.
+    printf '{"items":[]}\n' > "$SERVE/a.json"
+    printf 'good\n' > "$TMP/baseline"
+    ww --once -f '.items[]' --baseline-file "$TMP/baseline" "$BASE/a.json"
+    assert_rc 2
+}
+
+t_empty_page_can_be_watched() {
+    # Waiting for an empty page to be filled needs no option.
+    : > "$SERVE/page.txt"
+    ww --once --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 0
+    assert_contains "$OUT" "[WARN] The response is empty"
+    ww --once --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 0
+    assert_contains "$OUT" "No change"
+    printf 'content\n' > "$SERVE/page.txt"
+    ww --once --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 2
+    # Being emptied is a change with --allow-empty, or when the server says so.
+    : > "$SERVE/page.txt"
+    ww --once --allow-empty --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 2
+    assert_eq "$(cat "$TMP/baseline")" ""
+    printf 'content\n' > "$TMP/baseline"
+    echo 204 > "$SERVE/page.txt.status"
+    ww --once --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 2
+}
+
+t_not_modified_is_no_change() {
+    : > "$SERVE/page.txt"
+    echo 304 > "$SERVE/page.txt.status"
+    printf 'good\n' > "$TMP/baseline"
+    ww --once -H 'If-None-Match: "x"' --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 0
+    assert_contains "$OUT" "No change"
+    assert_eq "$(cat "$TMP/baseline")" "good"
+    # The filter has nothing to read, and nothing to do.
+    ww --once -f .price -H 'If-None-Match: "x"' --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 0
+    assert_eq "$(cat "$TMP/baseline")" "good"
+    # Nothing to be unchanged from: not a baseline.
+    rm -f "$TMP/baseline"
+    ww --once -H 'If-None-Match: "x"' --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 1
+    assert_contains "$OUT" "there is no baseline to keep"
+    if [ -e "$TMP/baseline" ]; then fail "baseline written from a 304"; else pass; fi
+}
+
+t_partial_content_keeps_baseline() {
+    printf 'part\n' > "$SERVE/page.txt"
+    echo 206 > "$SERVE/page.txt.status"
+    printf 'good\n' > "$TMP/baseline"
+    ww --once --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_check_failed "partial content (HTTP 206)"
+    # Watching a range on purpose still works.
+    ww --once -H 'range: bytes=0-4' --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 2
+    assert_eq "$(cat "$TMP/baseline")" "part"
+}
+
+t_unfollowed_redirect_keeps_baseline() {
+    # A redirect without Location is not the page; with --no-follow it is.
+    printf 'Moved\n' > "$SERVE/page.txt"
+    echo 302 > "$SERVE/page.txt.status"
+    printf 'good\n' > "$TMP/baseline"
+    ww --once --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_check_failed "redirect without a destination (HTTP 302)"
+    : > "$SERVE/page.txt"
+    ww --once --no-follow --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 2
+}
+
+t_html_extraction_failure_keeps_baseline() {
+    mkdir -p "$TMP/shim"
+    printf '#!/bin/sh\necho partial\nexit 2\n' > "$TMP/shim/perl"
+    # The same for the fallback of a failing webindex, and for the sed backend.
+    cp "$TMP/shim/perl" "$TMP/shim/webindex"
+    chmod +x "$TMP/shim/perl" "$TMP/shim/webindex"
+    printf 'good\n' > "$TMP/baseline"
+    local stripper
+    for stripper in perl webindex; do
+        WW_HTML_STRIPPER=$stripper PATH="$TMP/shim:$PATH" \
+            ww --once -m website --baseline-file "$TMP/baseline" "$BASE/page.html"
+        assert_check_failed "HTML text extraction failed"
+    done
+    mv "$TMP/shim/perl" "$TMP/shim/awk"
+    WW_HTML_STRIPPER=sed PATH="$TMP/shim:$PATH" \
+        ww --once -m website --baseline-file "$TMP/baseline" "$BASE/page.html"
+    assert_check_failed "HTML text extraction failed"
+    mv "$TMP/shim/awk" "$TMP/shim/perl"
+    # Every check of a continuous watch failed: exit 1, after both.
+    WW_HTML_STRIPPER=perl PATH="$TMP/shim:$PATH" \
+        ww -i 1 -n 2 -m website --baseline-file "$TMP/baseline" "$BASE/page.html"
+    assert_check_failed "Reached max runs (2)"
+    rm -rf "$TMP/shim"
+}
+
 # --- Release: skill install pin -----------------------------------------------
 
 sha256_of() {

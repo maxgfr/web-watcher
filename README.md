@@ -178,6 +178,7 @@ you.
 | `--strip-html` | Force strip HTML tags | disabled |
 | `--full-page` | Keep navigation, header, footer, aside and cookie-banner text (website mode) | disabled |
 | `--ignore <regex>` | Drop lines matching this pattern before comparing (repeatable) | — |
+| `--allow-empty` | Accept an empty response replacing a non-empty baseline | disabled |
 
 `--ignore` accepts POSIX extended regular expressions (ERE) and applies in all modes.
 
@@ -187,6 +188,25 @@ page, say), the check fails: the baseline is kept, `--once` exits 1, and a
 continuous watch counts it as a failed fetch. A `--selector` that matches
 nothing gives an empty selection, with a warning: the watched lines
 disappearing is reported as a change.
+
+A failed check never replaces the baseline and never notifies: `--once` exits 1,
+a continuous watch reports the error and goes on. Besides a failed fetch and a
+failed `--filter`, a check fails when:
+
+- **the response is empty** (or only whitespace) while the baseline is not, or
+  while `--filter` has to read it: this is what an outage often looks like. An
+  empty page can still be watched: it is accepted as a first baseline, so its
+  being filled is reported, and a server that answers 204 or 205 says itself
+  that there is nothing. If a page with content can really become empty, add
+  `--allow-empty` and that is reported as a change too. A page with a body of
+  which the filter, selector, extraction or `--ignore` keeps nothing is not
+  concerned: it is compared as usual;
+- **the content is partial** (HTTP 206), unless you ask for a `Range` header;
+- **a redirect has no destination** (with `--no-follow`, a redirect is the answer);
+- **HTML text extraction fails**, or `diff` fails and `--threshold` is set.
+
+HTTP 304, the answer to a conditional header such as `If-None-Match`, means no
+change. It fails the check when there is no baseline yet.
 
 ### Notification Options
 

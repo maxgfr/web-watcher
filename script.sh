@@ -57,6 +57,7 @@ MAX_RUNS=0
 STRIP_HTML=false
 FULL_PAGE=false
 HAS_DIFF=false
+ALLOW_EMPTY=false
 BASELINE_FILE=""
 # Webhook secrets can come from the environment, out of argv and shell
 # history; the command-line options take precedence.
@@ -364,6 +365,8 @@ print_usage() {
     echo "  --strip-html                Force HTML tag stripping (useful with --mode api)"
     echo "  --full-page                 Keep navigation, header, footer, aside and cookie-banner text (website mode)"
     echo "  --ignore <regex>            Drop lines matching this pattern before comparing (repeatable)"
+    echo "  --allow-empty               Accept an empty response replacing a non-empty baseline"
+    echo "                              (by default the check fails and the baseline is kept)"
     echo ""
     echo "Notification Options:"
     echo "  --slack <url>               Slack incoming webhook URL"
@@ -591,6 +594,10 @@ parse_args() {
                 fi
                 IGNORE_PATTERNS+=("$pattern")
                 shift 2
+                ;;
+            --allow-empty)
+                ALLOW_EMPTY=true
+                shift
                 ;;
             --slack)
                 SLACK_WEBHOOK="${2:?'--slack requires a value'}"
@@ -903,6 +910,63 @@ fetch_url() {
     log_error "All $RETRIES attempts failed for $DISPLAY_URL"
     log_to_file "FETCH_FAILED — All $RETRIES attempts failed"
     return 1
+}
+
+# is_blank <text> — nothing but whitespace, tested on bytes
+is_blank() {
+    local LC_ALL=C
+    case "$1" in
+        *[![:space:]]*) return 1 ;;
+    esac
+}
+
+# requests_range — did the user ask for a part of the document (-H 'Range: ...')?
+requests_range() {
+    local h
+    [ ${#HEADERS[@]} -gt 0 ] || return 1
+    for h in "${HEADERS[@]}"; do
+        case "$h" in
+            [Rr][Aa][Nn][Gg][Ee]:*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# response_problem <has_baseline> <baseline> — print why the last response must
+# not be compared, or nothing when it can be. An outage often looks like an
+# empty page, so an empty body fails the check when there is something to lose:
+# a non-empty baseline, or a --filter left with nothing to read. It is content
+# when the server says so (204, 205, a redirect with --no-follow), when the
+# baseline is empty too, or with --allow-empty.
+response_problem() {
+    local has_baseline="$1" baseline="$2"
+
+    case "$LAST_HTTP_CODE" in
+        206)
+            if ! requests_range; then
+                echo "partial content (HTTP 206) that was not asked for"
+                return 0
+            fi
+            ;;
+        204|205)
+            return 0
+            ;;
+        3*)
+            if [ "$FOLLOW_REDIRECTS" = true ]; then
+                echo "redirect without a destination (HTTP $LAST_HTTP_CODE)"
+            fi
+            return 0
+            ;;
+    esac
+
+    if [ "$ALLOW_EMPTY" = true ] || ! is_blank "$LAST_RESPONSE"; then
+        return 0
+    fi
+    if [ -n "$JQ_FILTER" ]; then
+        echo "empty response (HTTP $LAST_HTTP_CODE), nothing for --filter to read"
+    elif [ "$has_baseline" = true ] && ! is_blank "$baseline"; then
+        echo "empty response (HTTP $LAST_HTTP_CODE); if this page can really become empty, add --allow-empty"
+    fi
 }
 
 # --- Content Processing ---
@@ -1282,7 +1346,10 @@ process_content() {
 
     # Strip HTML if website mode or forced (nothing to strip in an empty selection)
     if [ -n "$content" ] && { [ "$resolved_mode" = "website" ] || [ "$STRIP_HTML" = true ]; }; then
-        content=$(printf '%s\n' "$content" | strip_html_tags)
+        if ! content=$(printf '%s\n' "$content" | strip_html_tags); then
+            log_error "HTML text extraction failed; baseline kept"
+            return 1
+        fi
     fi
 
     printf '%s\n' "$content" | apply_ignore_patterns
@@ -1563,6 +1630,18 @@ check_max_runs() {
     fi
 }
 
+# end_failed_check <reason> <run_count> <change_count> <success_count> — a check
+# that failed compares nothing, notifies nothing and leaves the baseline alone:
+# --once exits 1, a continuous watch waits for the next check.
+end_failed_check() {
+    if [ -n "$1" ]; then log_to_file "$1"; fi
+    if [ "$ONCE" = true ]; then
+        exit 1
+    fi
+    check_max_runs "$2" "$3" "$4"
+    print_countdown "$INTERVAL"
+}
+
 main() {
     setup_colors
     parse_args "$@"
@@ -1586,7 +1665,7 @@ main() {
     local run_count=0
     local change_count=0
     local success_count=0
-    local first_run=true
+    local has_baseline=false
     local resolved_mode=""
     local start_time
     start_time=$(date +%s)
@@ -1596,16 +1675,41 @@ main() {
     echo ""
     log_to_file "START — Watching $DISPLAY_URL (interval=${INTERVAL}s, threshold=${THRESHOLD}%)"
 
+    # Load a previous baseline from file, in --once and continuous mode
+    # alike, so a change made while no watcher ran is still reported.
+    # An empty file (pre-created with touch or mktemp) is no baseline.
+    if [ -n "$BASELINE_FILE" ] && [ -s "$BASELINE_FILE" ]; then
+        previous_content=$(cat -- "$BASELINE_FILE")
+        has_baseline=true
+        log_verbose "Loaded baseline from $BASELINE_FILE ($(byte_length "$previous_content") bytes)"
+        if [ "$ONCE" = false ]; then
+            log_info "Resumed baseline from $BASELINE_FILE"
+        fi
+    fi
+
     while true; do
         run_count=$((run_count + 1))
 
         # Fetch
         if ! fetch_url; then
-            if [ "$ONCE" = true ]; then
-                exit 1
+            end_failed_check "" "$run_count" "$change_count" "$success_count"
+            continue
+        fi
+
+        # 304 answers a conditional request (-H 'If-None-Match: ...'): the
+        # content is the one already known, if there is one.
+        local not_modified=false problem=""
+        if [ "$LAST_HTTP_CODE" = 304 ]; then
+            not_modified=true
+            if [ "$has_baseline" = false ]; then
+                problem="not modified (HTTP 304), but there is no baseline to keep; capture one without the conditional header"
             fi
-            check_max_runs "$run_count" "$change_count" "$success_count"
-            print_countdown "$INTERVAL"
+        else
+            problem=$(response_problem "$has_baseline" "$previous_content")
+        fi
+        if [ -n "$problem" ]; then
+            log_error "Check failed: $problem"
+            end_failed_check "CHECK_FAILED — $problem" "$run_count" "$change_count" "$success_count"
             continue
         fi
 
@@ -1621,58 +1725,51 @@ main() {
             ensure_work_dir
         fi
 
-        # Process content. A failed filter is a failed check, like a failed
-        # fetch: the baseline is kept and nothing is notified.
+        # Process content. A failed filter or extraction is a failed check,
+        # like a failed fetch: the baseline is kept and nothing is notified.
         local current_content process_rc=0
-        current_content=$(process_content "$LAST_RESPONSE" "$mode" "$LAST_CONTENT_TYPE") || process_rc=$?
+        if [ "$not_modified" = true ]; then
+            current_content="$previous_content"
+        else
+            current_content=$(process_content "$LAST_RESPONSE" "$mode" "$LAST_CONTENT_TYPE") || process_rc=$?
+        fi
         if [ "$process_rc" -eq "$FILTER_FAILED_RC" ]; then
-            log_to_file "FILTER_FAILED — jq filter failed on the response (HTTP $LAST_HTTP_CODE)"
-            if [ "$ONCE" = true ]; then
-                exit 1
-            fi
-            check_max_runs "$run_count" "$change_count" "$success_count"
-            print_countdown "$INTERVAL"
+            end_failed_check "FILTER_FAILED — jq filter failed on the response (HTTP $LAST_HTTP_CODE)" \
+                "$run_count" "$change_count" "$success_count"
             continue
         elif [ "$process_rc" -ne 0 ]; then
-            exit 1
+            end_failed_check "CHECK_FAILED — the text to compare could not be extracted (HTTP $LAST_HTTP_CODE)" \
+                "$run_count" "$change_count" "$success_count"
+            continue
         fi
+
         success_count=$((success_count + 1))
-        if [ -z "$resolved_mode" ]; then
+        if [ -z "$resolved_mode" ] && [ "$not_modified" = false ]; then
             resolved_mode="$mode"
             log_verbose "Resolved mode: $resolved_mode"
         fi
 
-        if [ "$first_run" = true ]; then
-            first_run=false
-
-            # Load a previous baseline from file, in --once and continuous mode
-            # alike, so a change made while no watcher ran is still reported.
-            # An empty file (pre-created with touch or mktemp) is no baseline.
-            if [ -n "$BASELINE_FILE" ] && [ -s "$BASELINE_FILE" ]; then
-                previous_content=$(cat -- "$BASELINE_FILE")
-                log_verbose "Loaded baseline from $BASELINE_FILE ($(byte_length "$previous_content") bytes)"
-                if [ "$ONCE" = false ]; then
-                    log_info "Resumed baseline from $BASELINE_FILE"
-                fi
-                # Don't skip comparison — fall through to compare
-            else
-                previous_content="$current_content"
-                save_snapshot "$current_content" "initial"
-                local size
-                size=$(byte_length "$current_content")
-                log_success "Baseline captured (HTTP $LAST_HTTP_CODE, $size bytes, mode: $resolved_mode)"
-                log_to_file "BASELINE — HTTP $LAST_HTTP_CODE, $size bytes"
-                persist_baseline "$current_content"
-
-                if [ "$ONCE" = true ]; then
-                    log_info "Baseline saved. Next --once run will compare against it."
-                    exit 0
-                fi
-
-                check_max_runs "$run_count" "$change_count" "$success_count"
-                print_countdown "$INTERVAL"
-                continue
+        if [ "$has_baseline" = false ]; then
+            has_baseline=true
+            previous_content="$current_content"
+            save_snapshot "$current_content" "initial"
+            local size
+            size=$(byte_length "$current_content")
+            if is_blank "$LAST_RESPONSE"; then
+                log_warn "The response is empty: any content will be reported as a change"
             fi
+            log_success "Baseline captured (HTTP $LAST_HTTP_CODE, $size bytes, mode: $resolved_mode)"
+            log_to_file "BASELINE — HTTP $LAST_HTTP_CODE, $size bytes"
+            persist_baseline "$current_content"
+
+            if [ "$ONCE" = true ]; then
+                log_info "Baseline saved. Next --once run will compare against it."
+                exit 0
+            fi
+
+            check_max_runs "$run_count" "$change_count" "$success_count"
+            print_countdown "$INTERVAL"
+            continue
         fi
 
         # Compare
