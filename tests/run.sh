@@ -24,6 +24,15 @@ SERVE="$TMP/www"
 HOOKS="$TMP/hooks"
 mkdir -p "$SERVE" "$HOOKS"
 
+# Every reported change also sends a desktop notification: swallow them, so
+# running the suite does not flood the developer's screen.
+mkdir -p "$TMP/desktop"
+for tool in osascript notify-send; do
+    printf '#!/bin/sh\nexit 0\n' > "$TMP/desktop/$tool"
+    chmod +x "$TMP/desktop/$tool"
+done
+PATH="$TMP/desktop:$PATH"
+
 SERVER_PID=""
 cleanup() {
     if [ -n "$SERVER_PID" ]; then
@@ -97,6 +106,8 @@ fi
 
 PASS=0
 FAIL=0
+SKIP=0
+RUN=0
 CURRENT=""
 OUT=""
 RC=0
@@ -109,6 +120,12 @@ fail() {
     if [ -n "$OUT" ]; then
         printf '%s\n' "$OUT" | head -30 | sed 's/^/      | /'
     fi
+}
+
+# skip <reason> — the test cannot run here; the caller then returns.
+skip() {
+    SKIP=$((SKIP + 1))
+    printf '  SKIP %s (%s)\n' "$CURRENT" "$1"
 }
 
 assert_rc() {
@@ -273,7 +290,7 @@ as_compared_json() {
 if [ "$JQ_NORMALIZES" = true ]; then A_JSON_PCT="7.14"; else A_JSON_PCT="9.09"; fi
 
 reset_fixtures() {
-    rm -f "$SERVE"/* "$HOOKS"/* "$TMP/baseline"
+    rm -f "${SERVE:?}"/* "${HOOKS:?}"/* "$TMP/baseline"
     cp "$FIXTURES"/* "$SERVE/"
 }
 
@@ -390,7 +407,7 @@ t_diff_shows_removed_and_added_lines() {
 
 t_webindex_detects_main_content_changes() {
     if ! command -v webindex >/dev/null 2>&1; then
-        echo "  SKIP t_webindex_detects_main_content_changes (webindex not installed)"
+        skip "webindex not installed"
         return
     fi
     printf '<html><body><nav>Menu A</nav><main><h1>Product</h1><p>Price: 10 EUR</p></main></body></html>\n' > "$SERVE/product.html"
@@ -545,7 +562,7 @@ check_stripped_page() {
 
 t_webindex_backend() {
     if ! command -v webindex >/dev/null 2>&1; then
-        echo "  SKIP t_webindex_backend (webindex not installed)"
+        skip "webindex not installed"
         return
     fi
     ww --once -m website --baseline-file "$TMP/baseline" "$BASE/blocks.html"
@@ -609,7 +626,7 @@ EOF
 
 t_webindex_forced_when_present() {
     if ! command -v webindex >/dev/null 2>&1; then
-        echo "  SKIP t_webindex_forced_when_present (webindex not installed)"
+        skip "webindex not installed"
         return
     fi
     WW_HTML_STRIPPER=webindex ww --once -m website --baseline-file "$TMP/baseline" "$BASE/blocks.html"
@@ -1233,7 +1250,7 @@ t_once_interrupted_exit_code() {
 
 t_interrupt_leaves_no_temp_files() {
     if ! command -v webindex >/dev/null 2>&1; then
-        echo "  SKIP t_interrupt_leaves_no_temp_files (webindex not installed)"
+        skip "webindex not installed"
         return
     fi
     mkdir -p "$TMP/extract-tmp"
@@ -1461,7 +1478,7 @@ t_selector_disappearing_is_a_change() {
 
 t_minified_json_change_percent_is_per_field() {
     if [ "$JQ_NORMALIZES" = false ]; then
-        echo "  SKIP t_minified_json_change_percent_is_per_field (jq < 1.7: no JSON normalization)"
+        skip "jq < 1.7: no JSON normalization"
         return
     fi
     # Minified JSON is one line: without normalization any change is 100%.
@@ -1483,7 +1500,7 @@ t_minified_json_change_percent_is_per_field() {
 
 t_json_key_order_kept() {
     if [ "$JQ_NORMALIZES" = false ]; then
-        echo "  SKIP t_json_key_order_kept (jq < 1.7: no JSON normalization)"
+        skip "jq < 1.7: no JSON normalization"
         return
     fi
     printf '{"z":1,"a":2}\n' > "$SERVE/order.json"
@@ -1584,7 +1601,7 @@ t_webhooks_from_env_vars() {
     assert_not_contains "$OUT" "[WARN]"
 
     # Command-line options win over the environment.
-    rm -f "$HOOKS"/* "$TMP/baseline"
+    rm -f "${HOOKS:?}"/* "$TMP/baseline"
     cp "$FIXTURES/a.json" "$SERVE/a.json"
     WW_SLACK_WEBHOOK="$BASE/hook/slack-env" trigger_change --slack "$BASE/hook/slack-cli" "$BASE/a.json"
     assert_rc 2
@@ -1640,7 +1657,7 @@ t_change_box_printed_before_webhooks() {
 
 t_no_sound_silences_macos_notification() {
     if [[ "$OSTYPE" != darwin* ]]; then
-        echo "  SKIP t_no_sound_silences_macos_notification (macOS only)"
+        skip "macOS only"
         return
     fi
     mkdir -p "$TMP/shim"
@@ -1837,6 +1854,43 @@ t_version_hook_pins_skill_install() {
     assert_contains "$OUT" "install pin not found"
 }
 
+# --- The runner itself ---------------------------------------------------------
+
+t_runner_fails_when_nothing_is_tested() {
+    local dir="$TMP/suite"
+    run_suite() {
+        OUT=$(WW_TEST_SHELLS="${suite_shells:-$SH}" WW_TEST_LOCALES="$LOC" \
+            "$SH" "$dir/tests/run.sh" "$@" 2>&1)
+        RC=$?
+    }
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    cp -R "$SCRIPT" "$ROOT/tests" "$dir/"
+    # A test that returns before asserting anything, and one that only skips.
+    sed 's/^# --- Runner -.*/t_hollow() { :; }\
+t_skipped() { skip "always"; }/' "$ROOT/tests/run.sh" > "$dir/tests/run.sh"
+
+    run_suite t_missing_url_fails
+    assert_rc 0
+    assert_contains "$OUT" "Tests: 1   Skipped: 0"
+    run_suite t_missing_url_fails t_missing_url_fail
+    assert_rc 1
+    assert_contains "$OUT" "unknown test 't_missing_url_fail'"
+    run_suite t_missing_url_fails t_hollow
+    assert_rc 1
+    assert_contains "$OUT" "no assertion ran"
+    run_suite t_skipped
+    assert_rc 1
+    assert_contains "$OUT" "nothing was tested"
+    suite_shells="$SH no-such-shell"
+    run_suite t_missing_url_fails
+    assert_rc 1
+    assert_contains "$OUT" "shell no-such-shell not found"
+    unset suite_shells
+    unset -f run_suite
+    rm -rf "$dir"
+}
+
 # --- Runner -------------------------------------------------------------------
 
 ALL_TESTS=$(declare -F | awk '{print $3}' | grep '^t_')
@@ -1846,21 +1900,41 @@ else
     TESTS="$ALL_TESTS"
 fi
 
+# A misspelled test or a missing shell would run nothing and look green.
+for name in $TESTS; do
+    if ! printf '%s\n' "$ALL_TESTS" | grep -qxF -- "$name"; then
+        echo "FATAL: unknown test '$name'" >&2
+        exit 1
+    fi
+done
 for SH in $WW_TEST_SHELLS; do
     if ! command -v "$SH" > /dev/null 2>&1; then
-        echo "SKIP shell $SH (not found)"
-        continue
+        echo "FATAL: shell $SH not found" >&2
+        exit 1
     fi
+done
+
+for SH in $WW_TEST_SHELLS; do
     for LOC in $WW_TEST_LOCALES; do
         printf '== %s (%s) | LC_ALL=%s\n' "$SH" "$("$SH" -c 'echo "$BASH_VERSION"')" "$LOC"
         for CURRENT in $TESTS; do
             reset_fixtures
             OUT=""
+            RUN=$((RUN + 1))
+            before=$((PASS + FAIL + SKIP))
             "$CURRENT"
+            if [ "$((PASS + FAIL + SKIP))" -eq "$before" ]; then
+                fail "no assertion ran"
+            fi
         done
     done
 done
 
 echo ""
+echo "Tests: $RUN   Skipped: $SKIP"
 echo "Passed: $PASS   Failed: $FAIL"
+if [ "$PASS" -eq 0 ]; then
+    echo "FATAL: nothing was tested" >&2
+    exit 1
+fi
 [ "$FAIL" -eq 0 ]
