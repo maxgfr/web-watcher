@@ -20,7 +20,7 @@
 - **HTML selector** — grep patterns to monitor specific parts of a page
 - **Custom headers & auth** — Bearer tokens, cookies, Basic auth, custom User-Agent
 - **POST support** — watch API search endpoints with custom request bodies
-- **Retry logic** — configurable attempts per check, with a fixed delay between them
+- **Retry logic** — configurable attempts per check, with a fixed delay between them (a POST is sent once unless you ask for retries)
 - **Snapshots** — save every response to disk for later analysis
 - **Diff output** — see exactly what changed between checks
 - **Logging** — timestamped log file of all changes
@@ -136,6 +136,12 @@ web-watcher [options] <url>
 | `--no-follow` | Don't follow redirects | follows |
 | `--insecure` | Allow insecure SSL | disabled |
 
+A `POST` is sent once per check: a failed one is not retried, because the server
+may have acted on it, unless you pass `--retries`. When the answer is a 302 or
+303 redirect, the next page is fetched with GET, as a browser does; after a 301,
+307 or 308 the POST goes to the new address. Other methods set with `-X` keep
+their method on every redirect: add `--no-follow` if that matters.
+
 ### Watch Options
 
 | Option | Description | Default |
@@ -145,7 +151,7 @@ web-watcher [options] <url>
 | `-n, --max-runs <num>` | Stop after N checks (0 = unlimited) | `0` |
 | `--once` | Run single check then exit | disabled |
 | `--baseline-file <file>` | Persist baseline to disk; resumed by `--once` and continuous mode | — |
-| `--retries <num>` | Attempts per check, the first one included | `3` |
+| `--retries <num>` | Attempts per check, the first one included | `3`; `1` for POST, PATCH and other non-idempotent methods |
 | `--retry-delay <secs>` | Fixed delay between attempts | `5` |
 
 `--log`, `--baseline-file` and `--snapshot-dir` create missing parent

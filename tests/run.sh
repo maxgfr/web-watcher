@@ -1874,6 +1874,56 @@ t_credentials_in_url_are_redacted_everywhere() {
     rm -rf "$TMP/shim" "$TMP/ww.log" "$TMP/desktop.log" "$TMP/curl-argv.log"
 }
 
+# --- One request per check -----------------------------------------------------
+
+t_max_runs_one_sends_one_request() {
+    ww -n 1 -i 1 -X POST -d '{}' "$BASE/hook/order"
+    assert_rc 0
+    assert_contains "$OUT" "Baseline captured"
+    assert_contains "$OUT" "Reached max runs (1)"
+    assert_eq "$(hook_count)" "1"
+    assert_eq "$(last_hook body)" "{}"
+}
+
+t_non_idempotent_request_is_not_retried() {
+    local method
+    for method in POST PATCH; do
+        rm -f "${HOOKS:?}"/*
+        ww --once --retry-delay 0 -X "$method" -d '{}' "$BASE/hook/outage"
+        assert_rc 1
+        assert_eq "$(last_hook method)" "$method"
+        assert_eq "$(hook_count)" "1"
+    done
+    # Safe to repeat, or explicitly asked for.
+    rm -f "${HOOKS:?}"/*
+    ww --once --retry-delay 0 -X PUT -d '{}' "$BASE/hook/outage"
+    assert_rc 1
+    assert_eq "$(hook_count)" "3"
+    rm -f "${HOOKS:?}"/*
+    ww --once --retry-delay 0 --retries 2 -X POST -d '{}' "$BASE/hook/outage"
+    assert_rc 1
+    assert_eq "$(hook_count)" "2"
+}
+
+t_redirected_post_is_not_posted_again() {
+    local status
+    for status in 302 303; do
+        rm -f "${HOOKS:?}"/* "$TMP/baseline"
+        ww --once --baseline-file "$TMP/baseline" -X POST -d '{}' "$BASE/redirect/$status"
+        assert_rc 0
+        assert_eq "$(cat "$TMP/baseline")" "landed"
+        assert_eq "$(hook_count)" "1"
+    done
+    # Moved: the POST has to reach the new address, with its body.
+    for status in 301 307; do
+        rm -f "${HOOKS:?}"/*
+        ww --once -X POST -d '{"q":1}' "$BASE/redirect/$status"
+        assert_rc 0
+        assert_eq "$(last_hook path)" "/hook/landing"
+        assert_eq "$(last_hook body)" '{"q":1}'
+    done
+}
+
 # --- Release: skill install pin -----------------------------------------------
 
 sha256_of() {

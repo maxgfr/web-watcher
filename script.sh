@@ -14,6 +14,8 @@ DEFAULT_THRESHOLD=0
 DEFAULT_METHOD="GET"
 DEFAULT_TIMEOUT=15
 DEFAULT_RETRIES=3
+# POST and other non-idempotent requests: sending one again can repeat its effect
+DEFAULT_RETRIES_NON_IDEMPOTENT=1
 DEFAULT_RETRY_DELAY=5
 DEFAULT_MODE="auto"
 DEFAULT_USER_AGENT="web-watcher/$VERSION"
@@ -23,7 +25,7 @@ INTERVAL="$DEFAULT_INTERVAL"
 THRESHOLD="$DEFAULT_THRESHOLD"
 METHOD="$DEFAULT_METHOD"
 TIMEOUT="$DEFAULT_TIMEOUT"
-RETRIES="$DEFAULT_RETRIES"
+RETRIES=""  # set after parsing: the default depends on --method
 RETRY_DELAY="$DEFAULT_RETRY_DELAY"
 MODE="$DEFAULT_MODE"
 USER_AGENT="$DEFAULT_USER_AGENT"
@@ -344,7 +346,8 @@ print_usage() {
     echo "                              Exit: 0 no change, 1 error, 2 change, 130/143 interrupted"
     echo "  --baseline-file <file>      Persist baseline to disk; resumed on the next run"
     echo "                              (required for --once to detect changes)"
-    echo "  --retries <num>             Attempts per check, the first included (default: 3)"
+    echo "  --retries <num>             Attempts per check, the first included (default: 3;"
+    echo "                              1 for POST, PATCH... so a request is never sent twice)"
     echo "  --retry-delay <secs>        Fixed delay between attempts in seconds (default: 5)"
     echo ""
     echo "Content Options:"
@@ -675,6 +678,17 @@ parse_args() {
 
     DISPLAY_URL=$(redact_url "$URL")
 
+    if [ -z "$RETRIES" ]; then
+        # RFC 9110: only these methods can be sent again without repeating
+        # their effect. An explicit --retries is the user's own decision.
+        case "$METHOD" in
+            [Gg][Ee][Tt]|[Hh][Ee][Aa][Dd]|[Oo][Pp][Tt][Ii][Oo][Nn][Ss]|[Tt][Rr][Aa][Cc][Ee]|[Pp][Uu][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])
+                RETRIES="$DEFAULT_RETRIES" ;;
+            *)
+                RETRIES="$DEFAULT_RETRIES_NON_IDEMPOTENT" ;;
+        esac
+    fi
+
     # Without "=", curl reads the value as a file name and says nothing when it
     # isn't there: the page would be watched signed out.
     if [ -n "$COOKIES" ] && [[ "$COOKIES" != *=* ]] && [ ! -r "$COOKIES" ]; then
@@ -743,8 +757,14 @@ build_curl_cmd() {
     # refuse it, or fetch several URLs and glue their bodies together.
     CURL_CMD=(curl -g -sS -w "\n${RESPONSE_DELIM}HTTP_CODE:%{http_code}\n${RESPONSE_DELIM}CONTENT_TYPE:%{content_type}" --max-time "$TIMEOUT")
 
-    # Method
-    CURL_CMD+=(-X "$METHOD")
+    # Method. -X forces it on every request of a redirect chain, so a POST
+    # answered with 302 or 303 would be posted a second time. -d alone lets curl
+    # go on with GET there; after a 301 the POST moves to the new URL.
+    if [ "$METHOD" = POST ]; then
+        CURL_CMD+=(--post301 -d "$BODY")
+    else
+        CURL_CMD+=(-X "$METHOD")
+    fi
 
     # Headers
     if [ ${#HEADERS[@]} -gt 0 ]; then
@@ -757,7 +777,7 @@ build_curl_cmd() {
     CURL_CMD+=(-A "$USER_AGENT")
 
     # Body
-    if [ -n "$BODY" ]; then
+    if [ -n "$BODY" ] && [ "$METHOD" != POST ]; then
         CURL_CMD+=(-d "$BODY")
     fi
 
@@ -1579,6 +1599,7 @@ main() {
                     exit 0
                 fi
 
+                check_max_runs "$run_count" "$change_count" "$success_count"
                 print_countdown "$INTERVAL"
                 continue
             fi
