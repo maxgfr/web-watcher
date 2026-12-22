@@ -1854,6 +1854,45 @@ t_version_hook_pins_skill_install() {
     assert_contains "$OUT" "install pin not found"
 }
 
+t_version_hook_fails_when_a_step_does() {
+    local dir="$TMP/release" tool
+    rm -rf "$dir"
+    mkdir -p "$dir/skills/web-watcher" "$dir/bin"
+    cp "$ROOT/.version-hook.sh" "$dir/"
+    for tool in sha256sum shasum; do
+        printf '#!/bin/sh\nexit 2\n' > "$dir/bin/$tool"
+        chmod +x "$dir/bin/$tool"
+    done
+    reset_release() {
+        cp "$SCRIPT" "$dir/script.sh"
+        cp "$ROOT/skills/web-watcher/SKILL.md" "$dir/skills/web-watcher/"
+    }
+
+    reset_release
+    OUT=$(cd "$dir" && PATH="$dir/bin:$PATH" "$SH" .version-hook.sh 9.9.10 2>&1); RC=$?
+    if [ "$RC" -ne 0 ]; then pass; else fail "released without a checksum"; fi
+    assert_contains "$(cat "$dir/skills/web-watcher/SKILL.md")" \
+        "$(grep "ww_sha256='" "$ROOT/skills/web-watcher/SKILL.md")"
+
+    # A tool that succeeds and prints nothing is no better.
+    printf '#!/bin/sh\n' > "$dir/bin/sha256sum"
+    reset_release
+    OUT=$(cd "$dir" && PATH="$dir/bin:$PATH" "$SH" .version-hook.sh 9.9.10 2>&1); RC=$?
+    assert_rc 1
+    assert_contains "$OUT" "could not compute the SHA-256"
+
+    reset_release
+    grep -v '^VERSION=' "$SCRIPT" > "$dir/script.sh"
+    OUT=$(cd "$dir" && "$SH" .version-hook.sh 9.9.10 2>&1); RC=$?
+    assert_rc 1
+    assert_contains "$OUT" "VERSION not found"
+
+    OUT=$(cd "$dir" && "$SH" .version-hook.sh 2>&1); RC=$?
+    assert_rc 1
+    unset -f reset_release
+    rm -rf "$dir"
+}
+
 # --- The runner itself ---------------------------------------------------------
 
 t_runner_fails_when_nothing_is_tested() {
