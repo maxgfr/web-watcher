@@ -209,7 +209,9 @@ failed `--filter`, a check fails when:
   concerned: it is compared as usual;
 - **the content is partial** (HTTP 206), unless you ask for a `Range` header;
 - **a redirect has no destination** (with `--no-follow`, a redirect is the answer);
-- **HTML text extraction fails**, or `diff` fails and `--threshold` is set.
+- **HTML text extraction fails**, or `diff` fails and `--threshold` is set;
+- **another run wrote the baseline file meanwhile**, and it is not what this one
+  read. The next check compares with that baseline.
 
 HTTP 304, the answer to a conditional header such as `If-None-Match`, means no
 change. It fails the check when there is no baseline yet.

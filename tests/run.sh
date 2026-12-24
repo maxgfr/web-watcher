@@ -2486,6 +2486,37 @@ t_not_modified_is_no_change() {
     if [ -e "$TMP/baseline" ]; then fail "baseline written from a 304"; else pass; fi
 }
 
+t_two_runs_do_not_overwrite_each_other() {
+    # Another run records its baseline while this one is fetching.
+    mkdir -p "$TMP/shim"
+    printf '#!/bin/sh\n"%s" "$@"; rc=$?\n[ -z "$WW_OTHER" ] || printf "%%s\\n" "$WW_OTHER" > "%s"\nexit $rc\n' \
+        "$(command -v curl)" "$TMP/baseline" > "$TMP/shim/curl"
+    chmod +x "$TMP/shim/curl"
+    printf 'v2\n' > "$SERVE/page.txt"
+
+    # The other one saw a later version: this one does not put back its own.
+    printf 'v1\n' > "$TMP/baseline"
+    WW_OTHER=v3 PATH="$TMP/shim:$PATH" ww --once --slack "$BASE/hook/slack" --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 1
+    assert_contains "$OUT" "another run"
+    assert_eq "$(cat "$TMP/baseline")" "v3"
+    assert_eq "$(hook_count)" "0"
+
+    # The other one saw the same change, and has reported it.
+    printf 'v1\n' > "$TMP/baseline"
+    WW_OTHER=v2 PATH="$TMP/shim:$PATH" ww --once --slack "$BASE/hook/slack" --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 0
+    assert_contains "$OUT" "No change"
+    assert_eq "$(hook_count)" "0"
+
+    # The other one took the first baseline.
+    : > "$TMP/baseline"
+    WW_OTHER=v3 PATH="$TMP/shim:$PATH" ww --once --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 1
+    assert_eq "$(cat "$TMP/baseline")" "v3"
+    rm -rf "$TMP/shim"
+}
+
 t_partial_content_keeps_baseline() {
     printf 'part\n' > "$SERVE/page.txt"
     echo 206 > "$SERVE/page.txt.status"

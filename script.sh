@@ -1848,6 +1848,25 @@ main() {
             continue
         fi
 
+        # The baseline is not the one this check began with: another run wrote it
+        # meanwhile. What it recorded may be newer than this response, so it stays.
+        if [ -n "$BASELINE_FILE" ] && [ -s "$BASELINE_FILE" ]; then
+            local stored_content
+            stored_content=$(cat -- "$BASELINE_FILE")
+            if [ "$has_baseline" = false ] || [ "$stored_content" != "$previous_content" ]; then
+                previous_content="$stored_content"
+                has_baseline=true
+                if [ "$not_modified" = true ]; then
+                    current_content="$stored_content"
+                elif [ "$current_content" != "$stored_content" ]; then
+                    log_error "Check failed: another run replaced the baseline meanwhile; its baseline is kept"
+                    end_failed_check "CHECK_FAILED — another run replaced the baseline meanwhile" \
+                        "$run_count" "$change_count" "$success_count"
+                    continue
+                fi
+            fi
+        fi
+
         # Measure the change. Without a size a threshold cannot be applied: the
         # check fails. When any change counts, it is reported all the same.
         local change_pct="" shown_pct="" change_label="Change of unknown size"
