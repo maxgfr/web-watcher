@@ -142,6 +142,11 @@ may have acted on it, unless you pass `--retries`. When the answer is a 302 or
 307 or 308 the POST goes to the new address. Other methods set with `-X` keep
 their method on every redirect: add `--no-follow` if that matters.
 
+`-X HEAD` compares the response headers, which is enough to follow an `ETag`, a
+`Last-Modified` or a `Content-Length` without downloading the page. Most servers
+send the current time too, a change at every check: add `--ignore '^[Dd]ate:'`.
+It cannot be combined with `--data`.
+
 ### Watch Options
 
 | Option | Description | Default |

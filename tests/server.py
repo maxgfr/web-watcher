@@ -5,6 +5,8 @@ GET  /<file>            serves <root>/<file> with a Content-Type derived from
                         its extension (json, html, txt, anything else = binary).
                         <root>/<file>.status, when present, holds the HTTP
                         status to answer with instead of 200.
+HEAD /<file>            answers with the headers of GET, plus a Link header
+                        that looks like a tag, and no body.
 POST, PUT, PATCH /...   records the request (method, path, content type, body)
                         as a JSON file in <logdir>, then answers 200 — or 400
                         when the path contains "fail" (to simulate a webhook
@@ -40,6 +42,7 @@ CONTENT_TYPES = {
     "json": "application/json",
     "html": "text/html; charset=utf-8",
     "txt": "text/plain; charset=utf-8",
+    "latin1": "text/plain; charset=iso-8859-1",
 }
 
 
@@ -74,8 +77,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", CONTENT_TYPES.get(ext, "application/octet-stream"))
         self.send_header("Content-Length", str(len(data)))
+        if self.command == "HEAD":
+            self.send_header("Link", "</style.css>; rel=preload")
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    do_HEAD = do_GET
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)

@@ -342,6 +342,17 @@ t_once_captures_baseline() {
     assert_contains "$OUT" "Baseline captured"
 }
 
+t_once_says_whether_the_baseline_is_saved() {
+    ww --once "$BASE/a.json"
+    assert_rc 0
+    assert_contains "$OUT" "Baseline not saved: add --baseline-file"
+    assert_not_contains "$OUT" "Baseline saved"
+    ww --once --baseline-file "$TMP/baseline" "$BASE/a.json"
+    assert_rc 0
+    assert_contains "$OUT" "Baseline saved. Next --once run will compare against it."
+    assert_not_contains "$OUT" "not saved"
+}
+
 t_once_with_jq_filter() {
     ww --once -f '.price' --baseline-file "$TMP/baseline" "$BASE/a.json"
     assert_rc 0
@@ -962,6 +973,60 @@ t_sed_fallback_self_closing_svg_keeps_content() {
     done
 }
 
+# assert_stripped_to <html> <text> [strippers] — text extracted from a page
+# given as one line of HTML, by both legacy strippers unless told otherwise.
+assert_stripped_to() {
+    local html="$1" expected="$2" strippers="${3:-perl sed}" stripper
+    printf '%s\n' "$html" > "$SERVE/names.html"
+    for stripper in $strippers; do
+        rm -f "$TMP/baseline"
+        WW_HTML_STRIPPER="$stripper" ww --once -m website --baseline-file "$TMP/baseline" "$BASE/names.html"
+        assert_rc 0
+        assert_eq "$stripper: $(cat "$TMP/baseline")" "$stripper: $expected"
+    done
+}
+
+t_custom_elements_are_not_chrome() {
+    assert_stripped_to '<body><nav-bar>x</nav-bar><main><p>Price 10</p></main><nav>menu</nav></body>' \
+        "$(printf 'x\nPrice 10')"
+    assert_stripped_to '<body><header-menu>x</header-menu><p>Price 10</p><header>h</header></body>' \
+        "$(printf 'x\nPrice 10')"
+    assert_stripped_to '<head-line>x</head-line><p>Price 10</p><head><title>t</title></head>' \
+        "$(printf 'x\nPrice 10')"
+    # perl skips the head as a block, which <body-text> does not end.
+    assert_stripped_to '<head><body-text>x</body-text></head><body><p>Price 10</p></body>' "Price 10" perl
+}
+
+t_custom_closing_tag_does_not_close_chrome() {
+    assert_stripped_to '<header><header-menu>x</header-menu><b>chrome</b></header><p>Price 10</p>' "Price 10"
+}
+
+t_self_closing_svg_opens_no_block() {
+    assert_stripped_to '<p><svg class="a"/>Price 10 <svg><path/></svg></p>' "Price 10"
+    assert_stripped_to '<p><svg data-a="1>2" />Price 10 <svg data-a="/>">drawing</svg></p>' "Price 10"
+    # "/" means nothing on other tags: the code goes on until </script>.
+    assert_stripped_to '<p>Price 10</p><script src="x"/>code</script>' "Price 10"
+}
+
+t_self_closing_script_or_style_leaks_nothing() {
+    assert_stripped_to '<head><title>t</title><script src="x"/>code</script><style/>css</style></head><body><p>Price 10</p></body>' \
+        "Price 10"
+    assert_stripped_to '<body><script src="x"/>code</script><p>Price 10</p><style/>css</style></body>' "Price 10"
+}
+
+t_unbalanced_quote_in_a_tag_keeps_page() {
+    # An inch mark: this quote opens no value, so it must not hide the next ">".
+    assert_stripped_to '<head><meta name="description" content="15.6" laptop"><title>t</title></head><body><p class="a">Price 10</p><p class="b">Stock 4</p></body>' \
+        "$(printf 'Price 10\nStock 4')"
+    assert_stripped_to '<body><img alt="15.6" laptop"><p class="a">Price 10</p><p class="b">Stock 4</p></body>' \
+        "$(printf 'Price 10\nStock 4')"
+}
+
+t_quoted_values_protect_angle_brackets() {
+    assert_stripped_to '<p><a title = "a > b">Price</a> <a title=  '"'c > d'"' href=x>10</a></p>' "Price 10"
+    assert_stripped_to "$(printf '<p><a title=\n"a > b">Price</a> <a title\n=\n'"'c > d'"'>10</a></p>')" "Price 10"
+}
+
 t_omitted_head_end_tag_keeps_body() {
     printf '%s\n' '<!doctype html><html><head><title>Store</title><body><p>Stock: 4</p></body></html>' > "$SERVE/head.html"
     local stripper text
@@ -973,6 +1038,12 @@ t_omitted_head_end_tag_keeps_body() {
         assert_contains "$text" "Stock: 4"
         assert_not_contains "$text" "Store"
     done
+}
+
+t_omitted_head_and_body_tags_keep_text() {
+    # Both </head> and <body> may be omitted.
+    assert_stripped_to '<!doctype html><head><title>t</title><p>Price 10</p>' "Price 10"
+    assert_stripped_to '<!doctype html><head><title>t</title><header>menu</header><p>Price 10</p>' "Price 10"
 }
 
 t_sed_fallback_blocks_fixture() {
@@ -1002,6 +1073,47 @@ PY
         done
     )
     assert_eq "$(cat "$TMP/baseline")" "$expected"
+}
+
+t_sed_fallback_custom_closing_tag_across_window_edge() {
+    # Move </header-menu>, then the real </header>, through a window edge. A
+    # record may also end right after the name.
+    "$PYTHON" - "$SERVE/edges.html" <<'PY'
+import sys
+with open(sys.argv[1], "wb") as page:
+    for padding in range(4060, 4100):
+        pad = b'x' * padding
+        page.write(b'<header>' + pad + b'</header-menu>chrome' + pad + b'</header><p>Price</p>\n'
+                   b'<header>' + pad + b'</header\n><p>Stock</p>\n')
+PY
+    WW_HTML_STRIPPER="sed" ww --once -m website --baseline-file "$TMP/baseline" "$BASE/edges.html"
+    assert_rc 0
+    local expected i
+    expected=$(
+        i=0
+        while [ "$i" -lt 40 ]; do
+            printf 'Price\nStock\n'
+            i=$((i + 1))
+        done
+    )
+    assert_eq "$(cat "$TMP/baseline")" "$expected"
+}
+
+t_sed_fallback_quoted_value_across_window_edge() {
+    # Move the "=" and the quote after it to each side of a window edge. The
+    # long name is there because a tag is only split 16 bytes after its start.
+    "$PYTHON" - "$SERVE/quotes.html" <<'PY'
+import sys
+name = b'data-' + b'n' * 30
+with open(sys.argv[1], "wb") as page:
+    for padding in range(4040, 4100):
+        for value in (b'="a > b"', b' = "a > b"', b"='a > b'", b'=\n"a > b"'):
+            page.write(b'<p>' + b' ' * padding + b'<a ' + name + value + b'>Price</a></p>\n')
+PY
+    WW_HTML_STRIPPER="sed" ww --once -m website --baseline-file "$TMP/baseline" "$BASE/quotes.html"
+    assert_rc 0
+    assert_eq "$(grep -cx 'Price' "$TMP/baseline")" "240"
+    assert_eq "$(sort -u "$TMP/baseline")" "Price"
 }
 
 t_sed_fallback_script_with_comment_opener() {
@@ -1262,6 +1374,22 @@ t_interrupt_leaves_no_temp_files() {
     assert_eq "$(find "$TMP/extract-tmp" -mindepth 1 | wc -l | tr -d ' ')" "0"
 }
 
+t_removed_scratch_dir_is_recreated() {
+    # Temp cleaners remove what looks old, under a watch that runs for weeks.
+    rm -rf "$TMP/scratch"
+    mkdir -p "$TMP/scratch"
+    TMPDIR="$TMP/scratch" run_bg -i 2 -n 3 --retries 1 "$BASE/a.json"
+    wait_for_output "Baseline captured" 10 || fail "baseline not captured"
+    rm -rf "$TMP/scratch"/ww.*
+    wait_bg 20
+    assert_rc 0
+    assert_contains "$OUT" "Check #2 — No change"
+    assert_contains "$OUT" "Check #3 — No change"
+    assert_not_contains "$OUT" "Request failed"
+    assert_eq "$(find "$TMP/scratch" -mindepth 1 | wc -l | tr -d ' ')" "0"
+    rm -rf "$TMP/scratch"
+}
+
 t_no_countdown_when_not_a_tty() {
     # Cron, agents and "> file" capture stdout: no countdown, no carriage return.
     ww -i 1 -n 2 "$BASE/a.json"
@@ -1474,6 +1602,50 @@ t_selector_disappearing_is_a_change() {
     ww --once -s 'Sold out' --baseline-file "$TMP/baseline" "$BASE/stock.txt"
     assert_rc 0
     assert_contains "$OUT" "No change"
+}
+
+t_selector_matches_non_utf8_page() {
+    printf 'caf\351 price 10\nother\n' > "$SERVE/page.latin1"
+    ww --once -s price --baseline-file "$TMP/baseline" "$BASE/page.latin1"
+    assert_rc 0
+    assert_not_contains "$OUT" "Selector pattern not found"
+    assert_eq "$(cat "$TMP/baseline")" "$(printf 'caf\351 price 10')"
+
+    printf 'caf\351 price 12\nother\n' > "$SERVE/page.latin1"
+    ww --once -s price --baseline-file "$TMP/baseline" "$BASE/page.latin1"
+    assert_rc 2
+
+    # A bad byte before thousands of good lines: nothing stops reading early.
+    { printf 'caf\351\n'; seq 200000; echo "price 10"; } > "$SERVE/page.latin1"
+    rm -f "$TMP/baseline"
+    ww --once -s PRICE --baseline-file "$TMP/baseline" "$BASE/page.latin1"
+    assert_rc 0
+    assert_eq "$(cat "$TMP/baseline")" "price 10"
+}
+
+t_selector_folds_accented_letters() {
+    # Case folding beyond ASCII needs a UTF-8 locale, on a page that is UTF-8.
+    printf 'Widget \303\211PUIS\303\211\nFooter\n' > "$SERVE/stock.txt"
+    ww --once -s "$(printf '\303\251puis\303\251')" --baseline-file "$TMP/baseline" "$BASE/stock.txt"
+    assert_rc 0
+    case "$LOC" in
+        *UTF-8) assert_eq "$(cat "$TMP/baseline")" "$(printf 'Widget \303\211PUIS\303\211')" ;;
+        *) assert_contains "$OUT" "Selector pattern not found" ;;
+    esac
+
+    # One stray byte in the page: its own line is matched, the others still
+    # fold, in page order and without duplicates.
+    printf '%s\n' "$(printf '\303\211PUIS\303\211 1')" other "$(printf '\351 \303\251puis\303\251 2')" \
+        "$(printf '\303\251puis\303\251 3')" > "$SERVE/stock.txt"
+    rm -f "$TMP/baseline"
+    ww --once -s "$(printf '\303\251puis\303\251')" --baseline-file "$TMP/baseline" "$BASE/stock.txt"
+    assert_rc 0
+    case "$LOC" in
+        *UTF-8) assert_eq "$(cat "$TMP/baseline")" \
+            "$(printf '\303\211PUIS\303\211 1\n\351 \303\251puis\303\251 2\n\303\251puis\303\251 3')" ;;
+        *) assert_eq "$(cat "$TMP/baseline")" \
+            "$(printf '\351 \303\251puis\303\251 2\n\303\251puis\303\251 3')" ;;
+    esac
 }
 
 t_minified_json_change_percent_is_per_field() {
@@ -1761,6 +1933,33 @@ t_countdown_shown_on_a_tty() {
     assert_contains "$OUT" "Next check in"
 }
 
+t_leading_zeros_are_decimal() {
+    # The countdown, only drawn on a terminal, is where 08 was an error and 010
+    # counted as 8. A sleep that returns at once makes it quick.
+    mkdir -p "$TMP/shim"
+    printf '#!/bin/sh\nexit 0\n' > "$TMP/shim/sleep"
+    chmod +x "$TMP/shim/sleep"
+    PATH="$TMP/shim:$PATH" ww_tty -i 08 -n 2 "$BASE/a.json"
+    assert_rc 0
+    assert_contains "$OUT" "Next check in 8s"
+    assert_contains "$OUT" "Next check in 1s"
+    PATH="$TMP/shim:$PATH" ww_tty -i 010 -n 2 "$BASE/a.json"
+    assert_rc 0
+    assert_contains "$OUT" "Next check in 10s"
+    rm -rf "$TMP/shim"
+    ww -i 010 -n 01 --timeout 09 --retries 08 --retry-delay 00 -v "$BASE/a.json"
+    assert_rc 0
+    assert_contains "$OUT" "Interval:   10s"
+    assert_contains "$OUT" "Attempt 1/8 "
+    assert_contains "$OUT" "Reached max runs (1)"
+    ww -i 00 "$BASE/a.json"
+    assert_rc 1
+    assert_contains "$OUT" "--interval must be an integer >= 1"
+    ww --once --retries 02 --retry-delay 00 http://127.0.0.1:1/
+    assert_rc 1
+    assert_contains "$OUT" "attempt 2/2"
+}
+
 # --- Failures told apart from "no change" --------------------------------------
 
 t_url_with_brackets_or_braces_is_literal() {
@@ -1922,6 +2121,69 @@ t_redirected_post_is_not_posted_again() {
         assert_eq "$(last_hook path)" "/hook/landing"
         assert_eq "$(last_hook body)" '{"q":1}'
     done
+}
+
+t_standard_method_in_lower_case_is_upper_cased() {
+    local method
+    for method in post Patch pUT; do
+        rm -f "${HOOKS:?}"/*
+        ww --once -X "$method" -d '{}' "$BASE/hook/order"
+        assert_rc 0
+        assert_eq "$(last_hook method)" "$(printf '%s' "$method" | tr '[:lower:]' '[:upper:]')"
+    done
+    # As for POST: not posted again after a redirect, not retried.
+    rm -f "${HOOKS:?}"/*
+    ww --once --baseline-file "$TMP/baseline" -X post -d '{}' "$BASE/redirect/302"
+    assert_rc 0
+    assert_eq "$(cat "$TMP/baseline")" "landed"
+    assert_eq "$(hook_count)" "1"
+    rm -f "${HOOKS:?}"/*
+    ww --once --retry-delay 0 -X post -d '{}' "$BASE/hook/outage"
+    assert_rc 1
+    assert_eq "$(hook_count)" "1"
+    # A custom method is sent as written.
+    ww --once --retries 1 -X Purge "$BASE/a.json"
+    assert_contains "$OUT" "Method:     Purge"
+}
+
+# --- HEAD ----------------------------------------------------------------------
+
+t_head_compares_headers() {
+    local method text
+    for method in HEAD head; do
+        printf '<p>Price 10</p>\n' > "$SERVE/page.html"
+        rm -f "$TMP/baseline"
+        ww --once --timeout 5 --retries 1 -X "$method" --ignore '^[Dd]ate:' \
+            --baseline-file "$TMP/baseline" "$BASE/page.html"
+        assert_rc 0
+        text=$(cat "$TMP/baseline")
+        assert_contains "$text" "200 OK"
+        assert_contains "$text" "Content-Length: 16"
+        # Headers, even those of an HTML page, are not stripped as HTML.
+        assert_contains "$OUT" "mode: api"
+        assert_contains "$text" "Link: </style.css>; rel=preload"
+        assert_not_contains "$text" "Date:"
+        assert_not_contains "$text" "Price"
+        assert_not_contains "$text" "$(printf '\r')"
+
+        ww --once --timeout 5 --retries 1 -X "$method" --ignore '^[Dd]ate:' \
+            --baseline-file "$TMP/baseline" "$BASE/page.html"
+        assert_rc 0
+        assert_contains "$OUT" "No change"
+
+        printf '<p>Price 1000</p>\n' > "$SERVE/page.html"
+        ww --once --timeout 5 --retries 1 -X "$method" --ignore '^[Dd]ate:' --diff \
+            --baseline-file "$TMP/baseline" "$BASE/page.html"
+        assert_rc 2
+        assert_contains "$OUT" "+Content-Length: 18"
+    done
+}
+
+t_head_with_data_is_refused() {
+    ww --once -X head -d '{}' "$BASE/a.json"
+    assert_rc 1
+    assert_contains "$OUT" "--data cannot be used with --method HEAD"
+    assert_not_contains "$OUT" "Request failed"
 }
 
 # --- Files the watcher writes --------------------------------------------------

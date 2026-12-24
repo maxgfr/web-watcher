@@ -331,6 +331,7 @@ print_usage() {
     echo ""
     echo "Request Options:"
     echo "  -X, --method <METHOD>       HTTP method: GET, POST, PUT, etc. (default: GET)"
+    echo "                              HEAD compares the response headers"
     echo "  -H, --header <header>       Add a custom header (repeatable)"
     echo "                              Example: -H 'Authorization: Bearer token123'"
     echo "  -d, --data <body>           Request body for POST/PUT requests"
@@ -472,13 +473,16 @@ check_dependencies() {
 
 # --- Argument Parsing ---
 
-# require_int <option> <value> <min> — require an integer >= min, at most 9 digits
+# require_int <option> <variable> <min> — require the variable to hold an
+# integer >= min, at most 9 digits, and rewrite it in base 10: bash arithmetic
+# reads a leading zero as octal, so 010 would count as 8 and 08 is an error.
 require_int() {
-    local option="$1" value="$2" min="$3"
+    local option="$1" value="${!2}" min="$3"
     if ! [[ "$value" =~ ^[0-9]{1,9}$ ]] || [ "$value" -lt "$min" ]; then
         log_error "$option must be an integer >= $min (at most 9 digits) (got '$value')"
         exit 1
     fi
+    printf -v "$2" '%d' "$((10#$value))"
 }
 
 parse_args() {
@@ -510,7 +514,7 @@ parse_args() {
                 ;;
             --timeout)
                 TIMEOUT="${2:?'--timeout requires a value'}"
-                require_int "--timeout" "$TIMEOUT" 1
+                require_int "--timeout" TIMEOUT 1
                 shift 2
                 ;;
             --no-follow)
@@ -523,7 +527,7 @@ parse_args() {
                 ;;
             -i|--interval)
                 INTERVAL="${2:?'--interval requires a value'}"
-                require_int "--interval" "$INTERVAL" 1
+                require_int "--interval" INTERVAL 1
                 shift 2
                 ;;
             -p|--threshold)
@@ -538,7 +542,7 @@ parse_args() {
                 ;;
             -n|--max-runs)
                 MAX_RUNS="${2:?'--max-runs requires a value'}"
-                require_int "--max-runs" "$MAX_RUNS" 0
+                require_int "--max-runs" MAX_RUNS 0
                 shift 2
                 ;;
             --once)
@@ -551,12 +555,12 @@ parse_args() {
                 ;;
             --retries)
                 RETRIES="${2:?'--retries requires a value'}"
-                require_int "--retries" "$RETRIES" 1
+                require_int "--retries" RETRIES 1
                 shift 2
                 ;;
             --retry-delay)
                 RETRY_DELAY="${2:?'--retry-delay requires a value'}"
-                require_int "--retry-delay" "$RETRY_DELAY" 0
+                require_int "--retry-delay" RETRY_DELAY 0
                 shift 2
                 ;;
             -m|--mode)
@@ -701,11 +705,28 @@ parse_args() {
         done
     fi
 
+    # Method names are case-sensitive: neither the server nor build_curl_cmd
+    # takes "post" for POST. A custom method is sent as it is written.
+    local method
+    method=$(printf '%s' "$METHOD" | LC_ALL=C tr '[:lower:]' '[:upper:]')
+    case "$method" in
+        GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE) METHOD="$method" ;;
+    esac
+
+    if [ "$METHOD" = HEAD ]; then
+        if [ -n "$BODY" ]; then
+            log_error "--data cannot be used with --method HEAD: a HEAD request has no body"
+            exit 1
+        fi
+        # The headers are compared, whatever type of body they announce.
+        if [ "$MODE" = auto ]; then MODE="api"; fi
+    fi
+
     if [ -z "$RETRIES" ]; then
         # RFC 9110: only these methods can be sent again without repeating
         # their effect. An explicit --retries is the user's own decision.
         case "$METHOD" in
-            [Gg][Ee][Tt]|[Hh][Ee][Aa][Dd]|[Oo][Pp][Tt][Ii][Oo][Nn][Ss]|[Tt][Rr][Aa][Cc][Ee]|[Pp][Uu][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])
+            GET|HEAD|OPTIONS|TRACE|PUT|DELETE)
                 RETRIES="$DEFAULT_RETRIES" ;;
             *)
                 RETRIES="$DEFAULT_RETRIES_NON_IDEMPOTENT" ;;
@@ -816,8 +837,12 @@ build_curl_cmd() {
     # Method. -X forces it on every request of a redirect chain, so a POST
     # answered with 302 or 303 would be posted a second time. -d alone lets curl
     # go on with GET there; after a 301 the POST moves to the new URL.
+    # With -X HEAD curl would wait for a body that never comes: -I does not,
+    # and prints the response headers.
     if [ "$METHOD" = POST ]; then
         CURL_CMD+=(--post301 -d "$BODY")
+    elif [ "$METHOD" = HEAD ]; then
+        CURL_CMD+=(-I)
     else
         CURL_CMD+=(-X "$METHOD")
     fi
@@ -892,6 +917,8 @@ fetch_url() {
         http_code="${meta%%$'\n'*}"
         content_type="${meta#*"$RESPONSE_DELIM"CONTENT_TYPE:}"
         response="${raw_output%$'\n'"$RESPONSE_DELIM"HTTP_CODE:*}"
+        # Header lines end with CRLF: compare, log and match them without the CR.
+        if [ "$METHOD" = HEAD ]; then response="${response//$'\r'/}"; fi
 
         # Check HTTP status
         if [[ "$http_code" =~ ^[45] ]]; then
@@ -1024,7 +1051,10 @@ strip_html_tags_perl() {
         $raw .= "|nav|header|footer|aside" unless ($ENV{WW_FULL_PAGE} // "false") eq "true";
         # Raw blocks end at their first closing tag; nested nav blocks are
         # deliberately cut at the first </nav>, without balancing nesting.
-        s/<!--.*?-->|<head\b[^>]*>.*?(?:<\/head\s*>|(?=<body\b))|<($raw)\b[^>]*>.*?<\/\1\s*>/ /gis;
+        # A tag name ends at a space, "/" or ">": <nav-bar> is not a <nav>.
+        # Only a self-closing svg is a block of its own: HTML ignores the "/"
+        # of <script/>, whose code goes on until </script>.
+        s/<!--.*?-->|<head(?=[\s\/>])[^>]*>.*?(?:<\/head\s*>|(?=<body[\s\/>]))|<svg(?=[\s\/>])[^>"'"'"']*(?:(?:"[^"]*"|'"'"'[^'"'"']*'"'"')[^>"'"'"']*)*\/>|<($raw)(?=[\s\/>])[^>]*>.*?<\/\1\s*>/ /gis;
         s/<!--.*\z/ /gs;
         s/[\r\n]+/ /g;
         # Tags, quote-aware: a ">" inside a quoted attribute value does not
@@ -1051,6 +1081,8 @@ strip_html_tags_perl() {
 # order, scan quoted tags, and separate blocks. Use the limited sed entity
 # decoder; the caller normalizes each output line. Search windows stay bounded
 # so even a minified document does not repeatedly copy/lowercase its suffix.
+# <head> is no raw block here: its end tag may be omitted, and the elements
+# that hold text in it (title, script, style...) are raw blocks themselves.
 strip_html_tags_sed() {
     awk -v full="$( [ "${WW_FULL_PAGE:-false}" = true ] && echo 1 || echo 0 )" '
         BEGIN { state = "TEXT" }
@@ -1091,7 +1123,7 @@ strip_html_tags_sed() {
                             pos += 1 + closing
                             name = quote = ""
                             naming = 1
-                            selfclosing = 0
+                            selfclosing = valued = 0
                         } else {
                             printf "<"
                             pos++
@@ -1099,17 +1131,20 @@ strip_html_tags_sed() {
                     } else if (state == "TAG") {
                         for (i = 1; i <= width; i++) {
                             c = substr(rest, i, 1)
+                            opens = (quote == "" && valued && (c == "\"" || c == "'"'"'"))
                             if (quote == "" && c != ">" && c !~ /^[[:space:]]$/) {
                                 selfclosing = (c == "/")
+                                # A quote opens a value only after "=".
+                                valued = (c == "=")
                             }
                             if (quote != "") {
                                 if (c == quote) quote = ""
-                            } else if (c == "\"" || c == "'"'"'") {
+                            } else if (opens) {
                                 quote = c
                                 naming = 0
                             } else if (c == ">") {
                                 state = "TEXT"
-                                if (!closing && !selfclosing && (name ~ /^(script|style|noscript|svg|template|head|title)$/ ||
+                                if (!closing && !(selfclosing && name == "svg") && (name ~ /^(script|style|noscript|svg|template|title)$/ ||
                                     (full != 1 && name ~ /^(nav|header|footer|aside)$/))) {
                                     state = "RAW"
                                     raw_close = "</" name
@@ -1135,17 +1170,13 @@ strip_html_tags_sed() {
                         # COMMENT and RAW skip chunks with index(), never per byte.
                         needle = (state == "COMMENT" ? "-->" : (raw_end ? ">" : raw_close))
                         search = (state == "RAW" && !raw_end ? tolower(rest) : rest)
-                        at = index(search, needle)
-                        if (state == "RAW" && !raw_end && raw_close == "</head") {
-                            body_at = match(search, /<body([[:space:]\/>]|$)/)
+                        if (state == "RAW" && !raw_end) {
+                            # </header-menu> does not close a <header>.
+                            at = match(search, raw_close "([[:space:]/>]|$)")
                             # A window edge is not a tag-name boundary; a record end is.
-                            if (body_at && body_at + 4 == width && offset + pos + width - 1 <= size) body_at = 0
-                            if (body_at && (!at || body_at < at)) {
-                                pos += body_at - 1
-                                state = "TEXT"
-                                printf " "
-                                continue
-                            }
+                            if (at && at + length(needle) - 1 == width && offset + pos + width - 1 <= size) at = 0
+                        } else {
+                            at = index(search, needle)
                         }
                         if (at) {
                             pos += at - 1 + length(needle)
@@ -1156,8 +1187,9 @@ strip_html_tags_sed() {
                                 printf " "
                             }
                         } else if (offset + pos + width - 1 <= size) {
-                            # Retain enough overlap for a delimiter crossing windows.
-                            pos += width - length(needle) + 1
+                            # Retain enough overlap for a delimiter crossing windows,
+                            # and for a whole name whose boundary is in the next one.
+                            pos += width - length(needle)
                         } else {
                             pos += width
                         }
@@ -1303,6 +1335,34 @@ setup_json_normalize() {
     fi
 }
 
+# invalid_line_count <text> — number of lines holding bytes that are no text in
+# the current locale: "." matches no such byte. Counting reads the whole input,
+# so printf is never cut short by a closed pipe.
+invalid_line_count() {
+    printf '%s\n' "$1" | grep -acxv '.*' || [ $? -eq 1 ]
+}
+
+# select_lines <text> — print the lines matching --selector, with the exit
+# status of grep. The user's locale lets -i fold accented letters, but in UTF-8
+# grep can miss a match on a line that is not UTF-8 (an ISO-8859-1 page, say):
+# a text with such lines is matched on bytes too. The line numbers put the
+# matches of both passes in order, each line once.
+select_lines() {
+    local text="$1" matches bytes rc=0
+    if [ "$(invalid_line_count "$text")" = 0 ]; then
+        printf '%s\n' "$text" | grep -ai -e "$SELECTOR"
+        return
+    fi
+    matches=$(printf '%s\n' "$text" | grep -ain -e "$SELECTOR") || rc=$?
+    [ "$rc" -le 1 ] || return "$rc"
+    rc=0
+    bytes=$(printf '%s\n' "$text" | LC_ALL=C grep -ain -e "$SELECTOR") || rc=$?
+    [ "$rc" -le 1 ] || return "$rc"
+    [ -n "$matches$bytes" ] || return 1
+    printf '%s\n' "$matches" "$bytes" | LC_ALL=C sed '/^$/d' |
+        LC_ALL=C sort -t : -k 1,1n -u | LC_ALL=C cut -d : -f 2-
+}
+
 # Exit status of process_content when --filter fails on a response.
 FILTER_FAILED_RC=3
 
@@ -1338,7 +1398,7 @@ process_content() {
     # the watched lines disappearing is itself a change.
     if [ -n "$SELECTOR" ]; then
         local selected rc=0
-        selected=$(printf '%s\n' "$content" | grep -ai -e "$SELECTOR" 2>/dev/null) || rc=$?
+        selected=$(select_lines "$content" 2>/dev/null) || rc=$?
         if [ "$rc" -gt 1 ]; then
             log_error "selector failed (grep exit $rc)"
             return 1
@@ -1589,8 +1649,9 @@ print_countdown() {
 
 # ensure_work_dir — create the private scratch directory once, in the main
 # shell: an assignment made in a subshell would be lost and the dir leaked.
+# A long watch can see it removed by a temp cleaner: make a new one then.
 ensure_work_dir() {
-    if [ -z "$WORK_DIR" ]; then
+    if [ -z "$WORK_DIR" ] || [ ! -d "$WORK_DIR" ]; then
         WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ww.XXXXXX")
     fi
 }
@@ -1804,7 +1865,11 @@ main() {
             persist_baseline "$current_content"
 
             if [ "$ONCE" = true ]; then
-                log_info "Baseline saved. Next --once run will compare against it."
+                if [ -n "$BASELINE_FILE" ]; then
+                    log_info "Baseline saved. Next --once run will compare against it."
+                else
+                    log_info "Baseline not saved: add --baseline-file <file> for the next --once run to compare against it."
+                fi
                 exit 0
             fi
 
