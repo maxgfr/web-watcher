@@ -75,7 +75,8 @@ class Handler(BaseHTTPRequestHandler):
             with open(target + ".status") as fh:
                 status = int(fh.read())
         self.send_response(status)
-        self.send_header("Content-Type", CONTENT_TYPES.get(ext, "application/octet-stream"))
+        if status != 204:  # no content, so no type
+            self.send_header("Content-Type", CONTENT_TYPES.get(ext, "application/octet-stream"))
         self.send_header("Content-Length", str(len(data)))
         if self.command == "HEAD":
             self.send_header("Link", "</style.css>; rel=preload")

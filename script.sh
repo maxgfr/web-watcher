@@ -1862,7 +1862,9 @@ main() {
         fi
 
         success_count=$((success_count + 1))
-        if [ -z "$resolved_mode" ] && [ "$not_modified" = false ]; then
+        # An empty response without a type (a 204) says nothing of the page to come.
+        if [ -z "$resolved_mode" ] && [ "$not_modified" = false ] &&
+            { [ -n "$LAST_CONTENT_TYPE" ] || ! is_blank "$LAST_RESPONSE"; }; then
             resolved_mode="$mode"
             log_verbose "Resolved mode: $resolved_mode"
         fi
@@ -1876,7 +1878,7 @@ main() {
             if is_blank "$LAST_RESPONSE"; then
                 log_warn "The response is empty: any content will be reported as a change"
             fi
-            log_success "Baseline captured (HTTP $LAST_HTTP_CODE, $size bytes, mode: $resolved_mode)"
+            log_success "Baseline captured (HTTP $LAST_HTTP_CODE, $size bytes, mode: $mode)"
             log_to_file "BASELINE — HTTP $LAST_HTTP_CODE, $size bytes"
             persist_baseline "$current_content"
 

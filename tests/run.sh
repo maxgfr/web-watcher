@@ -2442,6 +2442,19 @@ t_emptied_selection_is_a_whole_change() {
     assert_contains "$OUT" "Change of 100.00%"
 }
 
+t_empty_response_does_not_settle_the_mode() {
+    # A 204 has no type: the page that follows still says what it is.
+    : > "$SERVE/page.html"
+    echo 204 > "$SERVE/page.html.status"
+    run_bg -i 1 --max-runs 3 --baseline-file "$TMP/baseline" "$BASE/page.html"
+    if wait_for_output "Baseline captured" 10; then pass; else fail "no baseline"; fi
+    printf '<p class="x">Price 10</p>\n' > "$SERVE/page.html"
+    rm "$SERVE/page.html.status"
+    wait_bg 20
+    assert_rc 0
+    assert_eq "$(cat "$TMP/baseline")" "Price 10"
+}
+
 t_not_modified_is_no_change() {
     : > "$SERVE/page.txt"
     echo 304 > "$SERVE/page.txt.status"
