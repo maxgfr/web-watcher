@@ -793,14 +793,22 @@ check_path_conflicts() {
         fi
         if [ "$created" = true ] && [ -n "$conflict" ]; then rm -f -- "$LOG_FILE"; fi
     fi
-    # A cookie string is no file name, and matches nothing here.
-    if [ -n "$COOKIES" ]; then
-        if [ -n "$LOG_FILE" ] && [ "$COOKIES" -ef "$LOG_FILE" ]; then
-            conflict="--cookie and --log"
-        elif [ -n "$BASELINE_FILE" ] && [ "$COOKIES" -ef "$BASELINE_FILE" ]; then
-            conflict="--cookie and --baseline-file"
-        fi
+    # The files curl reads for the request. A cookie string is no file name, and
+    # matches nothing here.
+    local inputs=("--cookie:$COOKIES") input header
+    case "$BODY" in @*) inputs+=("--data:${BODY#@}") ;; esac
+    if [ ${#HEADERS[@]} -gt 0 ]; then
+        for header in "${HEADERS[@]}"; do
+            case "$header" in @*) inputs+=("--header:${header#@}") ;; esac
+        done
     fi
+    for input in "${inputs[@]}"; do
+        if [ -n "$LOG_FILE" ] && [ "${input#*:}" -ef "$LOG_FILE" ]; then
+            conflict="${input%%:*} and --log"
+        elif [ -n "$BASELINE_FILE" ] && [ "${input#*:}" -ef "$BASELINE_FILE" ]; then
+            conflict="${input%%:*} and --baseline-file"
+        fi
+    done
     if [ -n "$conflict" ]; then
         log_error "$conflict are the same file: use a different path for each"
         exit 1

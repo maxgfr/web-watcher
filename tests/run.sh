@@ -2299,6 +2299,26 @@ t_same_file_for_two_options_is_refused() {
     rm -rf "$dir"
 }
 
+t_request_files_are_not_written_over() {
+    local dir="$TMP/inputs" out
+    mkdir -p "$dir"
+    printf 'X-Api-Key: x\n' > "$dir/headers"
+    printf '{"q":1}\n' > "$dir/body"
+    for out in --log --baseline-file; do
+        ww --once -H 'Accept: */*' -H "@$dir/headers" "$out" "$dir/./headers" "$BASE/a.json"
+        assert_rc 1
+        assert_contains "$OUT" "--header and $out are the same file"
+        assert_eq "$(cat "$dir/headers")" "X-Api-Key: x"
+        ww --once -X POST -d "@$dir/body" "$out" "$dir/./body" "$BASE/hook/page"
+        assert_rc 1
+        assert_contains "$OUT" "--data and $out are the same file"
+        assert_eq "$(cat "$dir/body")" '{"q":1}'
+    done
+    ww --once -X POST -d "@$dir/body" -H "@$dir/headers" --baseline-file "$dir/base" "$BASE/hook/page"
+    assert_rc 0
+    rm -rf "$dir"
+}
+
 t_snapshots_of_two_runs_do_not_collide() {
     # Both runs within the same second.
     mkdir -p "$TMP/shim"
