@@ -5,6 +5,8 @@ GET  /<file>            serves <root>/<file> with a Content-Type derived from
                         its extension (json, html, txt, anything else = binary).
                         <root>/<file>.status, when present, holds the HTTP
                         status to answer with instead of 200.
+                        <root>/<file>.etag, when present, holds the ETag that
+                        an If-None-Match must have for an answer of 304.
 HEAD /<file>            answers with the headers of GET, plus a Link header
                         that looks like a tag, and no body.
 POST, PUT, PATCH /...   records the request (method, path, content type, body)
@@ -74,6 +76,10 @@ class Handler(BaseHTTPRequestHandler):
         if os.path.isfile(target + ".status"):
             with open(target + ".status") as fh:
                 status = int(fh.read())
+        if os.path.isfile(target + ".etag"):
+            with open(target + ".etag") as fh:
+                if fh.read().strip() == self.headers.get("If-None-Match"):
+                    status = 304
         self.send_response(status)
         if status != 204:  # no content, so no type
             self.send_header("Content-Type", CONTENT_TYPES.get(ext, "application/octet-stream"))

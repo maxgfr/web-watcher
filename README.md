@@ -214,7 +214,9 @@ failed `--filter`, a check fails when:
   read. The next check compares with that baseline.
 
 HTTP 304, the answer to a conditional header such as `If-None-Match`, means no
-change. It fails the check when there is no baseline yet.
+change. It fails the check when there is no baseline yet. The header has to name
+the version in the baseline: a watch stops sending it once the baseline is
+another one, and `--once` warns that it has to be updated.
 
 ### Notification Options
 

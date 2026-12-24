@@ -2517,6 +2517,32 @@ t_two_runs_do_not_overwrite_each_other() {
     rm -rf "$TMP/shim"
 }
 
+t_conditional_header_goes_with_its_baseline() {
+    # The header names the first version: once another one is the baseline, a
+    # 304 would hide that the page went back.
+    printf 'v1\n' > "$SERVE/page.txt"
+    echo '"e1"' > "$SERVE/page.txt.etag"
+    printf 'v1\n' > "$TMP/baseline"
+    run_bg -i 1 --max-runs 15 --diff -H 'if-none-match: "e1"' -H 'X-Kept: 1' --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    if wait_for_output "Check #1 " 10; then pass; else fail "no first check"; fi
+    printf 'v2\n' > "$SERVE/page.txt"
+    echo '"e2"' > "$SERVE/page.txt.etag"
+    if wait_for_output "+v2" 10; then pass; else fail "first change not reported"; fi
+    printf 'v1\n' > "$SERVE/page.txt"
+    echo '"e1"' > "$SERVE/page.txt.etag"
+    if wait_for_output "+v1" 10; then pass; else fail "return not reported"; fi
+    kill -TERM "$BG_PID" 2>/dev/null
+    wait_bg 10
+
+    # A single check cannot remember it: it says so.
+    printf 'v1\n' > "$TMP/baseline"
+    printf 'v2\n' > "$SERVE/page.txt"
+    echo '"e2"' > "$SERVE/page.txt.etag"
+    ww --once -H 'If-None-Match: "e1"' --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 2
+    assert_contains "$OUT" "conditional header"
+}
+
 t_partial_content_keeps_baseline() {
     printf 'part\n' > "$SERVE/page.txt"
     echo 206 > "$SERVE/page.txt.status"

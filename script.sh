@@ -972,6 +972,31 @@ requests_range() {
     return 1
 }
 
+# end_conditional_headers — the baseline has just been taken from a full
+# response, so it is not the version that If-None-Match or If-Modified-Since
+# names: a later 304 would mean that version, and pass for "no change". A watch
+# stops sending them. A single check cannot tell the next one: it warns.
+end_conditional_headers() {
+    local h kept=()
+    [ ${#HEADERS[@]} -gt 0 ] || return 0
+    for h in "${HEADERS[@]}"; do
+        case "$h" in
+            [Ii][Ff]-[Nn][Oo][Nn][Ee]-[Mm][Aa][Tt][Cc][Hh]:* | [Ii][Ff]-[Mm][Oo][Dd][Ii][Ff][Ii][Ee][Dd]-[Ss][Ii][Nn][Cc][Ee]:*) ;;
+            *) kept+=("$h") ;;
+        esac
+    done
+    [ ${#kept[@]} -lt ${#HEADERS[@]} ] || return 0
+    if [ "$ONCE" = true ]; then
+        if [ -n "$BASELINE_FILE" ]; then
+            log_warn "The conditional header does not name the new baseline: update it, or the next check can take a return to the earlier version for no change"
+        fi
+        return 0
+    fi
+    log_info "The conditional header does not name the new baseline: no longer sent"
+    HEADERS=()
+    if [ ${#kept[@]} -gt 0 ]; then HEADERS=("${kept[@]}"); fi
+}
+
 # response_problem <has_baseline> <baseline> — print why the last response must
 # not be compared, or nothing when it can be. An outage often looks like an
 # empty page, so an empty body fails the check when there is something to lose:
@@ -1903,6 +1928,7 @@ main() {
             log_success "Baseline captured (HTTP $LAST_HTTP_CODE, $size bytes, mode: $mode)"
             log_to_file "BASELINE — HTTP $LAST_HTTP_CODE, $size bytes"
             persist_baseline "$current_content"
+            end_conditional_headers
 
             if [ "$ONCE" = true ]; then
                 if [ -n "$BASELINE_FILE" ]; then
@@ -1955,6 +1981,7 @@ main() {
                 # Update baseline to current
                 previous_content="$current_content"
                 persist_baseline "$current_content"
+                end_conditional_headers
             else
                 local ts
                 ts=$(date '+%H:%M:%S')
