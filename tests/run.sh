@@ -921,6 +921,18 @@ t_website_mode_strips_tags_with_quoted_angle_brackets() {
     assert_not_contains "$text" "meta"
 }
 
+t_markup_in_an_attribute_opens_no_block() {
+    local stripper
+    printf '%s\n' '<div data-template="<nav>">Price 10</div><nav>menu</nav>' \
+        "<div data-note='<!-- '>Stock 5</div><p title=it's>Open</p>" > "$SERVE/template.html"
+    for stripper in perl sed; do
+        rm -f "$TMP/baseline"
+        WW_HTML_STRIPPER="$stripper" ww --once -m website --baseline-file "$TMP/baseline" "$BASE/template.html"
+        assert_rc 0
+        assert_eq "$(cat "$TMP/baseline")" "$(printf 'Price 10\nStock 5\nOpen')"
+    done
+}
+
 t_perl_stripper_script_containing_comment_opener() {
     WW_HTML_STRIPPER=perl ww --once -m website --baseline-file "$TMP/baseline" "$BASE/tricky.html"
     assert_rc 0

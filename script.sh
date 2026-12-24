@@ -1050,9 +1050,10 @@ decode_html_entities() {
          s/&euro;/€/g; s/&copy;/©/g; s/&reg;/®/g; s/&amp;/\&/g'
 }
 
-# Perl stripper: remove comments and raw blocks in opening order,
-# then tags. Decode named and numeric entities once to UTF-8 bytes, preserving
-# invalid code points and leaving the original page bytes untouched.
+# Perl stripper: remove comments and raw blocks in opening order (what looks
+# like one inside a quoted attribute value is neither), then tags. Decode named
+# and numeric entities once to UTF-8 bytes, preserving invalid code points and
+# leaving the original page bytes untouched.
 strip_html_tags_perl() {
     perl -0777 -MEncode -pe '
         my $raw = "script|style|noscript|svg|template|title";
@@ -1062,8 +1063,8 @@ strip_html_tags_perl() {
         # A tag name ends at a space, "/" or ">": <nav-bar> is not a <nav>.
         # Only a self-closing svg is a block of its own: HTML ignores the "/"
         # of <script/>, whose code goes on until </script>.
-        s/<!--.*?-->|<head(?=[\s\/>])[^>]*>.*?(?:<\/head\s*>|(?=<body[\s\/>]))|<svg(?=[\s\/>])[^>"'"'"']*(?:(?:"[^"]*"|'"'"'[^'"'"']*'"'"')[^>"'"'"']*)*\/>|<($raw)(?=[\s\/>])[^>]*>.*?<\/\1\s*>/ /gis;
-        s/<!--.*\z/ /gs;
+        # The last alternative keeps any other tag whole, attributes included.
+        s/<!--.*?(?:-->|\z)|<head(?=[\s\/>])[^>]*>.*?(?:<\/head\s*>|(?=<body[\s\/>]))|<svg(?=[\s\/>])[^>"'"'"']*(?:(?:"[^"]*"|'"'"'[^'"'"']*'"'"')[^>"'"'"']*)*\/>|<($raw)(?=[\s\/>])[^>]*>.*?<\/\1\s*>|(<[a-z](?:[^>=]++|=\s*+(?:"[^"]*+"|'"'"'[^'"'"']*+'"'"')|=)*+>)/$2 \/\/ " "/gise;
         s/[\r\n]+/ /g;
         # Tags, quote-aware: a ">" inside a quoted attribute value does not
         # end the tag, so the rest of the attribute cannot leak into the text.
