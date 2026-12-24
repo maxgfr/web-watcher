@@ -2434,6 +2434,14 @@ t_empty_page_can_be_watched() {
     assert_rc 2
 }
 
+t_emptied_selection_is_a_whole_change() {
+    printf '"a"\n\n"b"\n' > "$TMP/baseline"
+    printf 'nothing\n' > "$SERVE/page.txt"
+    ww --once -s '"' --threshold 90 --baseline-file "$TMP/baseline" "$BASE/page.txt"
+    assert_rc 2
+    assert_contains "$OUT" "Change of 100.00%"
+}
+
 t_not_modified_is_no_change() {
     : > "$SERVE/page.txt"
     echo 304 > "$SERVE/page.txt.status"

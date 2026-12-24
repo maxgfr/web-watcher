@@ -1455,7 +1455,8 @@ calculate_change_percent() {
         return
     fi
 
-    if [ -z "$old" ]; then
+    # Nothing in common, even with blank lines on the other side.
+    if [ -z "$old" ] || [ -z "$new" ]; then
         echo "100"
         return
     fi
