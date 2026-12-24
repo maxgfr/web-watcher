@@ -1354,10 +1354,10 @@ invalid_line_count() {
 # select_lines <text> — print the lines matching --selector, with the exit
 # status of grep. The user's locale lets -i fold accented letters, but in UTF-8
 # grep can miss a match on a line that is not UTF-8 (an ISO-8859-1 page, say):
-# a text with such lines is matched on bytes too. The line numbers put the
+# such lines, and only them, are matched on bytes too. The line numbers put the
 # matches of both passes in order, each line once.
 select_lines() {
-    local text="$1" matches bytes rc=0
+    local text="$1" matches bytes invalid rc=0
     if [ "$(invalid_line_count "$text")" = 0 ]; then
         printf '%s\n' "$text" | grep -ai -e "$SELECTOR"
         return
@@ -1367,6 +1367,9 @@ select_lines() {
     rc=0
     bytes=$(printf '%s\n' "$text" | LC_ALL=C grep -ain -e "$SELECTOR") || rc=$?
     [ "$rc" -le 1 ] || return "$rc"
+    invalid=$(printf '%s\n' "$text" | grep -anxv '.*')
+    bytes=$(LC_ALL=C awk -F : 'NR == FNR { invalid[$1]; next } $1 in invalid' \
+        <(printf '%s\n' "$invalid") <(printf '%s\n' "$bytes"))
     [ -n "$matches$bytes" ] || return 1
     printf '%s\n' "$matches" "$bytes" | LC_ALL=C sed '/^$/d' |
         LC_ALL=C sort -t : -k 1,1n -u | LC_ALL=C cut -d : -f 2-

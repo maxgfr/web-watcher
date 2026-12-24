@@ -1680,6 +1680,17 @@ t_selector_folds_accented_letters() {
     esac
 }
 
+t_selector_reads_characters_beside_a_stray_byte() {
+    # Two characters in UTF-8, three bytes: only the malformed line is matched on bytes.
+    printf 'ID:\303\251\nID:ab\ncaf\351\nID:\351b\n' > "$SERVE/stock.txt"
+    ww --once -s '^ID:..$' --baseline-file "$TMP/baseline" "$BASE/stock.txt"
+    assert_rc 0
+    case "$LOC" in
+        *UTF-8) assert_eq "$(cat "$TMP/baseline")" "$(printf 'ID:ab\nID:\351b')" ;;
+        *) assert_contains "$(cat "$TMP/baseline")" "ID:ab" ;;
+    esac
+}
+
 t_minified_json_change_percent_is_per_field() {
     if [ "$JQ_NORMALIZES" = false ]; then
         skip "jq < 1.7: no JSON normalization"
