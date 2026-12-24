@@ -192,7 +192,8 @@ An invalid `--filter`, `--selector` or `--ignore` is rejected at startup. When
 page, say), the check fails: the baseline is kept, `--once` exits 1, and a
 continuous watch counts it as a failed fetch. A `--selector` that matches
 nothing gives an empty selection, with a warning: the watched lines
-disappearing is reported as a change.
+disappearing is reported as a change. A `--filter` that selects nothing, or
+only `null` (a misspelled field, say), is compared as usual, with a warning too.
 
 A failed check never replaces the baseline and never notifies: `--once` exits 1,
 a continuous watch reports the error and goes on. Besides a failed fetch and a

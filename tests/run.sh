@@ -692,6 +692,26 @@ t_ignore_applies_in_api_mode() {
     assert_contains "$text" '"price": 10'
 }
 
+t_filter_selecting_nothing_warns() {
+    local filter
+    printf '{"items":[{"id":1,"price":null},{"id":0,"name":"null value"}]}\n' > "$SERVE/items.json"
+    for filter in '.nope' '.items[].nope' '.items[] | select(.id == 9)' '.items[0].price'; do
+        ww --once -m api -f "$filter" "$BASE/items.json"
+        assert_rc 0
+        assert_contains "$OUT" "jq filter selected nothing"
+    done
+    for filter in '.items[].id' '.items[1].name' '.items[1].id' '.items[] | .price, .id'; do
+        ww --once -m api -f "$filter" "$BASE/items.json"
+        assert_rc 0
+        assert_not_contains "$OUT" "jq filter selected nothing"
+    done
+    # Selected values disappearing is still a change.
+    printf '1\n' > "$TMP/baseline"
+    ww --once -m api -f '.nope' --baseline-file "$TMP/baseline" "$BASE/items.json"
+    assert_rc 2
+    assert_contains "$OUT" "jq filter selected nothing"
+}
+
 t_ignore_applies_after_jq_filter() {
     ww --once -f '{price, rating}' --ignore '"rating"' --baseline-file "$TMP/baseline" "$BASE/a.json"
     assert_rc 0

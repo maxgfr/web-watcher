@@ -1381,6 +1381,12 @@ process_content() {
         local filtered
         if filtered=$(printf '%s\n' "$content" | jq -r "$JQ_FILTER" 2>/dev/null); then
             content="$filtered"
+            # A misspelled or renamed field is no error for jq, which prints
+            # null or nothing: without a word, the watch would never alert.
+            local nothing='^([[:space:]]|null)*$'
+            if [[ "$filtered" =~ $nothing ]]; then
+                log_warn "jq filter selected nothing (empty or null): check it against the response"
+            fi
         else
             log_error "jq filter failed on this response (not JSON?); baseline kept"
             return "$FILTER_FAILED_RC"
