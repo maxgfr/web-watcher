@@ -1356,6 +1356,71 @@ t_sigterm_stops_quiet_watch_promptly() {
     assert_contains "$OUT" "Baseline captured"
 }
 
+# script.sh with a connection probe every second instead of every ten.
+fast_probe_script() {
+    sed 's/^RECONNECT_INTERVAL=.*/RECONNECT_INTERVAL=1/' "$ROOT/script.sh" > "$TMP/fast.sh"
+    printf '%s' "$TMP/fast.sh"
+}
+
+t_check_resumes_when_the_connection_is_back() {
+    local port pid SCRIPT
+    SCRIPT=$(fast_probe_script)
+    mkdir -p "$TMP/late"
+    printf 'stock 5\n' > "$TMP/late/page.txt"
+    printf 'stock 0\n' > "$TMP/baseline"
+    port=$("$PYTHON" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+    run_bg -i 60 -n 2 --retries 1 --log "$TMP/net.log" --baseline-file "$TMP/baseline" \
+        "http://user:pw@127.0.0.1:$port/page.txt"
+    if wait_for_output "Connection lost" 5; then pass; else fail "loss not reported"; fi
+    "$PYTHON" -m http.server "$port" --bind 127.0.0.1 --directory "$TMP/late" > "$TMP/late.log" 2>&1 &
+    pid=$!
+    wait_bg 20
+    kill "$pid"
+    wait "$pid" 2>/dev/null
+    assert_rc 0
+    assert_contains "$OUT" "Connection is back"
+    assert_contains "$OUT" "CHANGE DETECTED"
+    assert_contains "$(cat "$TMP/net.log")" "OFFLINE"
+    assert_contains "$(cat "$TMP/net.log")" "ONLINE"
+    assert_contains "$(cat "$TMP/late.log")" "HEAD / "
+    rm -rf "$TMP/late" "$TMP/net.log"
+}
+
+t_connection_probes_keep_the_interval_and_max_runs() {
+    # Still down after 3 s: two checks, not one per probe.
+    local SCRIPT started=$SECONDS
+    SCRIPT=$(fast_probe_script)
+    ww -i 3 -n 2 --retries 1 http://127.0.0.1:1/
+    if [ $((SECONDS - started)) -ge 2 ]; then pass; else fail "the interval was cut short"; fi
+    assert_rc 1
+    assert_contains "$OUT" "Connection lost"
+    assert_contains "$OUT" "No successful fetch in 2 runs"
+    assert_eq "$(printf '%s\n' "$OUT" | grep -c 'All 1 attempts failed')" 2
+}
+
+t_http_error_is_no_connection_loss() {
+    local SCRIPT
+    SCRIPT=$(fast_probe_script)
+    run_bg -i 60 --retries 1 "$BASE/missing.json"
+    wait_for_output "All 1 attempts failed" 5 || fail "failure not reported"
+    sleep 2.5
+    kill -TERM "$BG_PID"
+    wait_bg 2
+    assert_rc 0
+    assert_not_contains "$OUT" "Connection"
+    assert_eq "$(printf '%s\n' "$OUT" | grep -c 'All 1 attempts failed')" 1
+}
+
+t_sigterm_during_connection_loss() {
+    run_bg -i 60 --retries 1 http://127.0.0.1:1/
+    wait_for_output "Connection lost" 5 || fail "loss not reported"
+    sleep 0.3
+    kill -TERM "$BG_PID"
+    wait_bg 2
+    assert_rc 0
+    assert_contains "$OUT" "Stopped watching"
+}
+
 t_sigterm_during_retry_delay() {
     # Port 1 refuses connections; the watcher sits in a 30s retry delay.
     run_bg -i 60 --retries 3 --retry-delay 30 http://127.0.0.1:1/

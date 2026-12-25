@@ -17,6 +17,8 @@ DEFAULT_RETRIES=3
 # POST and other non-idempotent requests: sending one again can repeat its effect
 DEFAULT_RETRIES_NON_IDEMPOTENT=1
 DEFAULT_RETRY_DELAY=5
+# Seconds between two connection probes while the server cannot be reached
+RECONNECT_INTERVAL=10
 DEFAULT_MODE="auto"
 DEFAULT_USER_AGENT="web-watcher/$VERSION"
 
@@ -1709,6 +1711,49 @@ remove_work_dir() {
 # cleanup <exit_code> — signal handler. An interrupted --once check exits 130
 # (INT) or 143 (TERM) so a cron job or an agent cannot read it as "no change";
 # stopping a continuous watch is the normal way out and exits 0.
+# is_unreachable — true when no connection to the server can be made (DNS,
+# refused, timeout). The probe is a bare HEAD on the root of the site, without
+# the headers, body or credentials of the watch: it repeats no effect. Any
+# answer, an error included, means the server is back. It runs in the background
+# so that a signal stops the watch at once.
+is_unreachable() {
+    local authority="${URL#*://}" rc=0
+    authority="${authority%%[/?#]*}"
+    curl -g -s -I -A "$USER_AGENT" --max-time "$TIMEOUT" \
+        -- "${URL%%://*}://${authority##*@}/" >/dev/null 2>&1 &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" || rc=$?
+    SLEEP_PID=""
+    case "$rc" in
+        5|6|7|28) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# wait_after_failed_fetch — wait for the interval, but not beyond the end of a
+# connection loss: a network cut of a minute must not cost an hour of watch
+# with -i 3600. An answer from the server (HTTP 500, say) keeps the interval.
+wait_after_failed_fetch() {
+    local started=$SECONDS left
+    if [ "$INTERVAL" -le "$RECONNECT_INTERVAL" ] || ! is_unreachable; then
+        print_countdown "$INTERVAL"
+        return
+    fi
+    log_warn "Connection lost: trying again every ${RECONNECT_INTERVAL}s"
+    log_to_file "OFFLINE — server unreachable"
+    left=$((INTERVAL - (SECONDS - started)))
+    while [ "$left" -gt "$RECONNECT_INTERVAL" ]; do
+        print_countdown "$RECONNECT_INTERVAL"
+        if ! is_unreachable; then
+            log_info "Connection is back: checking now"
+            log_to_file "ONLINE — server reachable again"
+            return
+        fi
+        left=$((INTERVAL - (SECONDS - started)))
+    done
+    if [ "$left" -gt 0 ]; then print_countdown "$left"; fi
+}
+
 cleanup() {
     if [ -n "$SLEEP_PID" ]; then
         kill "$SLEEP_PID" 2>/dev/null || true
@@ -1769,7 +1814,12 @@ end_failed_check() {
         exit 1
     fi
     check_max_runs "$2" "$3" "$4"
-    print_countdown "$INTERVAL"
+    # Without a reason of its own, the check failed on the fetch.
+    if [ -n "$1" ]; then
+        print_countdown "$INTERVAL"
+    else
+        wait_after_failed_fetch
+    fi
 }
 
 main() {

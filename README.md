@@ -21,6 +21,7 @@
 - **Custom headers & auth** — Bearer tokens, cookies, Basic auth, custom User-Agent
 - **POST support** — watch API search endpoints with custom request bodies
 - **Retry logic** — configurable attempts per check, with a fixed delay between them (a POST is sent once unless you ask for retries)
+- **Survives connection losses** — a continuous watch goes on through a network cut of any length, and checks again as soon as the connection is back
 - **Snapshots** — save the first response and each notified change to disk for later analysis
 - **Diff output** — see exactly what changed between checks
 - **Logging** — timestamped log file of all changes
@@ -194,6 +195,14 @@ continuous watch counts it as a failed fetch. A `--selector` that matches
 nothing gives an empty selection, with a warning: the watched lines
 disappearing is reported as a change. A `--filter` that selects nothing, or
 only `null` (a misspelled field, say), is compared as usual, with a warning too.
+
+When the server cannot be reached at all (DNS failure, connection refused,
+timeout), a continuous watch does not wait for the whole interval: it probes the
+connection every 10 seconds, with a `HEAD` on the root of the site that carries
+none of your headers or credentials, and checks as soon as the server answers.
+The baseline is kept, so a change made during the cut and still there is
+reported; one that came and went cannot be seen. An HTTP error keeps the
+interval.
 
 A failed check never replaces the baseline and never notifies: `--once` exits 1,
 a continuous watch reports the error and goes on. Besides a failed fetch and a
