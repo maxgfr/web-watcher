@@ -1372,7 +1372,13 @@ t_check_resumes_when_the_connection_is_back() {
     run_bg -i 60 -n 2 --retries 1 --log "$TMP/net.log" --baseline-file "$TMP/baseline" \
         "http://user:pw@127.0.0.1:$port/page.txt"
     if wait_for_output "Connection lost" 5; then pass; else fail "loss not reported"; fi
-    "$PYTHON" -m http.server "$port" --bind 127.0.0.1 --directory "$TMP/late" > "$TMP/late.log" 2>&1 &
+    # Not http.server: like server.py, without the reverse-DNS lookup that
+    # delays it for up to a minute on macOS runners.
+    (cd "$TMP/late" && exec "$PYTHON" -c 'import sys, http.server, socketserver
+socketserver.TCPServer.allow_reuse_address = True
+address = ("127.0.0.1", int(sys.argv[1]))
+socketserver.TCPServer(address, http.server.SimpleHTTPRequestHandler).serve_forever()' "$port") \
+        > "$TMP/late.log" 2>&1 &
     pid=$!
     wait_bg 20
     kill "$pid"
