@@ -24,8 +24,8 @@ The skill installs instructions; the CLI is a separate dependency. **Never insta
 2. Without Homebrew: the release-pinned `script.sh`, installed to `~/.local/bin` (which must be on `PATH`) only if its SHA-256 matches. If the check fails, nothing is installed: report it and stop.
 
    ```bash
-   ww_url='https://raw.githubusercontent.com/maxgfr/web-watcher/v1.5.5/script.sh'
-   ww_sha256='eb91f6ce919bd0a95f58e849bba7089bd3713057008df7151b0e3f3a6a6bdb6a'
+   ww_url='https://raw.githubusercontent.com/maxgfr/web-watcher/v1.5.6/script.sh'
+   ww_sha256='96cb4ed15d7b4b8b638c35f23bdb8ee9675581f05cb87281ac4c41e882915fb8'
    ww_dir="$HOME/.local/bin"
    mkdir -p "$ww_dir"
    curl -fsSL "$ww_url" -o "$ww_dir/web-watcher.download" &&
